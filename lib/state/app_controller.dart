@@ -1,27 +1,41 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
+import '../core/constants/api_constants.dart';
 import '../core/storage/session_storage.dart';
 import '../models/api_response.dart';
 import '../models/auth_models.dart';
 import '../models/device_info.dart';
 import '../models/device_models.dart';
+import '../models/heartbeat_models.dart';
 import '../services/device_info_service.dart';
 import '../services/dr_publish_api_service.dart';
+import '../services/heartbeat_scheduler_service.dart';
 
 class AppController extends ChangeNotifier {
   AppController({
     DrPublishApiService? apiService,
     KeyValueStorage? storage,
     DeviceInfoService? deviceInfoService,
+    HeartbeatSchedulerService? heartbeatScheduler,
+    this.autoStartHeartbeat = true,
   })  : _api = apiService ?? DrPublishApiService(),
         _storage = storage ?? SessionStorage(),
-        _deviceInfoService = deviceInfoService ?? PlatformDeviceInfoService() {
+        _deviceInfoService = deviceInfoService ?? PlatformDeviceInfoService(),
+        _heartbeatScheduler =
+            heartbeatScheduler ?? PlatformHeartbeatSchedulerService() {
     _api.onApiLog = _appendApiLog;
   }
 
   final DrPublishApiService _api;
   final KeyValueStorage _storage;
   final DeviceInfoService _deviceInfoService;
+  final HeartbeatSchedulerService _heartbeatScheduler;
+  final bool autoStartHeartbeat;
+
+  Timer? _heartbeatTimer;
 
   bool _initialized = false;
   bool _isBusy = false;
@@ -37,6 +51,17 @@ class AppController extends ChangeNotifier {
   int? _deviceId;
   String _pairingStatus = '';
   String _lastRegisterMessage = '';
+
+  HeartbeatResponseData? _heartbeatData;
+  String _lastHeartbeatMessage = '';
+  DateTime? _lastHeartbeatAt;
+  bool _isHeartbeatActive = false;
+  bool _batteryOptimizationIgnored = false;
+  bool _isDefaultLauncher = false;
+  bool _autoLaunchEnabled = true;
+  bool _canDrawOverlays = true;
+  bool _hasDismissedSettings = false;
+  Map<String, String> _nativeHeartbeatStats = const {};
 
   final List<ApiLogEntry> _apiLogs = [];
 
@@ -56,6 +81,27 @@ class AppController extends ChangeNotifier {
   int? get deviceId => _deviceId;
   String get pairingStatus => _pairingStatus;
   String get lastRegisterMessage => _lastRegisterMessage;
+
+  bool get isDevicePaired {
+    final hbPaired = _heartbeatData?.device?.pairedStatus ?? '';
+    if (hbPaired.isNotEmpty) {
+      return hbPaired.toLowerCase().trim() == 'paired';
+    }
+    return _pairingStatus.toLowerCase().trim() == 'paired';
+  }
+
+  HeartbeatResponseData? get heartbeatData => _heartbeatData;
+  String get lastHeartbeatMessage => _lastHeartbeatMessage;
+  DateTime? get lastHeartbeatAt => _lastHeartbeatAt;
+  bool get isHeartbeatActive => _isHeartbeatActive;
+  bool get batteryOptimizationIgnored => _batteryOptimizationIgnored;
+  bool get isDefaultLauncher => _isDefaultLauncher;
+  bool get autoLaunchEnabled => _autoLaunchEnabled;
+  bool get canDrawOverlays => _canDrawOverlays;
+  bool get hasDismissedSettings => _hasDismissedSettings;
+  bool get needsAutoLaunchSetup =>
+      !_isDefaultLauncher || !_canDrawOverlays || !_batteryOptimizationIgnored;
+  Map<String, String> get nativeHeartbeatStats => _nativeHeartbeatStats;
 
   List<ApiLogEntry> get apiLogs => List.unmodifiable(_apiLogs);
 
@@ -83,8 +129,39 @@ class AppController extends ChangeNotifier {
       await _storage.setString(StorageKeys.deviceCode, _deviceCode);
     }
 
+    await refreshNativeHeartbeatStats();
+    _restoreCachedHeartbeatData();
     _initialized = true;
     notifyListeners();
+
+    if (autoStartHeartbeat && isAuthenticated && _deviceCode.isNotEmpty) {
+      await ensureHeartbeatRunning(sendImmediately: false);
+    }
+  }
+
+  void _restoreCachedHeartbeatData() {
+    if (_heartbeatData != null) return;
+    final raw = _nativeHeartbeatStats['body'] ?? '';
+    if (raw.trim().isEmpty) return;
+    try {
+      final decoded = JsonParse.asMap(jsonDecode(raw));
+      if (decoded == null) return;
+      final hb = HeartbeatResponseData.tryFromDynamic(decoded['data']);
+      if (hb != null) {
+        _heartbeatData = hb;
+        _lastHeartbeatMessage = JsonParse.asString(decoded['message']);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> checkPairingAndSyncForLaunch() async {
+    if (!isAuthenticated || _deviceCode.isEmpty) return;
+    try {
+      await sendHeartbeatNow(silent: true)
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Offline / slow network: rely on cached pairingStatus / heartbeatData.
+    }
   }
 
   Future<void> markOnboarded() async {
@@ -112,7 +189,145 @@ class AppController extends ChangeNotifier {
       _deviceCode = _deviceInfo!.deviceCode;
       await _storage.setString(StorageKeys.deviceCode, _deviceCode);
     }
+    await refreshNativeHeartbeatStats();
     notifyListeners();
+  }
+
+  Future<void> refreshNativeHeartbeatStats() async {
+    _nativeHeartbeatStats = await _heartbeatScheduler.getLastNativeStats();
+    _batteryOptimizationIgnored =
+        await _heartbeatScheduler.isBatteryOptimizationIgnored();
+    _isDefaultLauncher = await _heartbeatScheduler.isDefaultLauncher();
+    _autoLaunchEnabled = await _heartbeatScheduler.isAutoLaunchEnabled();
+    _canDrawOverlays = await _heartbeatScheduler.canDrawOverlays();
+    _hasDismissedSettings = await _heartbeatScheduler.hasDismissedSettings();
+    _isHeartbeatActive =
+        _heartbeatTimer != null || await _heartbeatScheduler.isRunning();
+    notifyListeners();
+  }
+
+  Future<void> setDismissedSettings(bool dismissed) async {
+    await _heartbeatScheduler.setDismissedSettings(dismissed);
+    _hasDismissedSettings = dismissed;
+    notifyListeners();
+  }
+
+  Future<void> requestIgnoreBatteryOptimization() async {
+    await _heartbeatScheduler.requestIgnoreBatteryOptimization();
+    await refreshNativeHeartbeatStats();
+  }
+
+  Future<void> openBatteryAppSettings() async {
+    await _heartbeatScheduler.openBatteryAppSettings();
+    await refreshNativeHeartbeatStats();
+  }
+
+  Future<void> setBackgroundHeartbeatEnabled(bool enabled) async {
+    if (enabled) {
+      await ensureHeartbeatRunning(sendImmediately: false);
+    } else {
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = null;
+      await _heartbeatScheduler.stop();
+      _isHeartbeatActive = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> openHomeSettings() async {
+    await _heartbeatScheduler.openHomeSettings();
+    await refreshNativeHeartbeatStats();
+  }
+
+  Future<void> setAutoLaunchEnabled(bool enabled) async {
+    await _heartbeatScheduler.setAutoLaunchEnabled(enabled);
+    _autoLaunchEnabled = enabled;
+    notifyListeners();
+  }
+
+  Future<void> openOverlaySettings() async {
+    await _heartbeatScheduler.openOverlaySettings();
+    await refreshNativeHeartbeatStats();
+  }
+
+  Future<void> ensureHeartbeatRunning({bool sendImmediately = true}) async {
+    if (!isAuthenticated || _deviceCode.isEmpty) return;
+
+    await _heartbeatScheduler.start();
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(ApiConstants.heartbeatInterval, (_) {
+      sendHeartbeatNow(silent: true);
+    });
+    _isHeartbeatActive = true;
+    notifyListeners();
+
+    if (sendImmediately) {
+      await sendHeartbeatNow(silent: true);
+    }
+  }
+
+  Future<ApiResponse<HeartbeatResponseData>> sendHeartbeatNow({
+    bool silent = false,
+    HeartbeatPlaybackPayload? playback,
+  }) async {
+    if (!isAuthenticated || _deviceCode.isEmpty) {
+      return const ApiResponse(
+        status: false,
+        message: 'Sign in and set a device code before sending heartbeat',
+      );
+    }
+
+    if (!silent) _setBusy(true);
+
+    final response = await _api.sendHeartbeat(
+      accessToken: _accessToken,
+      deviceCode: _deviceCode,
+      playback: playback,
+    );
+
+    _lastHeartbeatMessage = response.message;
+    if (response.isSuccess && response.data != null) {
+      _heartbeatData = response.data;
+      _lastHeartbeatAt = DateTime.now();
+
+      final device = response.data!.device;
+      if (device != null && device.pairedStatus.isNotEmpty) {
+        _pairingStatus = device.pairedStatus;
+        await _storage.setString(StorageKeys.pairingStatus, _pairingStatus);
+      } else if (device?.screenId != null || response.data!.playerSync != null) {
+        _pairingStatus = 'paired';
+        await _storage.setString(StorageKeys.pairingStatus, 'paired');
+      }
+
+      final sync = response.data!.playerSync;
+      if (sync != null) {
+        if (sync.screenId != null) {
+          await _storage.setString(StorageKeys.screenId, '${sync.screenId}');
+        }
+        if (sync.screenName.isNotEmpty) {
+          await _storage.setString(StorageKeys.screenName, sync.screenName);
+        }
+        if (sync.screenStatus.isNotEmpty) {
+          await _storage.setString(StorageKeys.screenStatus, sync.screenStatus);
+        }
+      }
+    } else if (!response.isSuccess) {
+      final msg = response.message.toLowerCase();
+      if (msg.contains('not found') || msg.contains('unpaired')) {
+        _pairingStatus = '';
+        _heartbeatData = null;
+        await _storage.remove(StorageKeys.pairingStatus);
+      }
+    }
+
+    await refreshNativeHeartbeatStats();
+
+    if (!silent) {
+      _setBusy(false);
+    } else {
+      notifyListeners();
+    }
+    return response;
   }
 
   Future<ApiResponse<LoginResponseData>> login({
@@ -138,6 +353,10 @@ class AppController extends ChangeNotifier {
       await _storage.setString(StorageKeys.accountId, _accountId);
       await _storage.setString(StorageKeys.username, _username);
       await _storage.setString(StorageKeys.onboarded, 'true');
+
+      if (autoStartHeartbeat && _deviceCode.isNotEmpty) {
+        await ensureHeartbeatRunning(sendImmediately: false);
+      }
     } else {
       _lastError =
           response.message.isNotEmpty ? response.message : 'Login failed';
@@ -186,6 +405,10 @@ class AppController extends ChangeNotifier {
       if (data.screenName != null && data.screenName!.isNotEmpty) {
         await _storage.setString(StorageKeys.screenName, data.screenName!);
       }
+
+      if (autoStartHeartbeat) {
+        await ensureHeartbeatRunning(sendImmediately: false);
+      }
     } else {
       _lastError = response.message.isNotEmpty
           ? response.message
@@ -216,12 +439,21 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _isHeartbeatActive = false;
+    await _heartbeatScheduler.stop();
+
     _accessToken = '';
     _accountId = '';
     _username = '';
     _deviceId = null;
     _pairingStatus = '';
     _lastRegisterMessage = '';
+    _heartbeatData = null;
+    _lastHeartbeatMessage = '';
+    _lastHeartbeatAt = null;
+    _nativeHeartbeatStats = const {};
     _lastError = null;
     _apiLogs.clear();
 
@@ -234,12 +466,19 @@ class AppController extends ChangeNotifier {
     await _storage.remove(StorageKeys.pairingStatus);
     await _storage.remove(StorageKeys.screenId);
     await _storage.remove(StorageKeys.screenName);
+    await _storage.remove(StorageKeys.screenStatus);
     if (_deviceCode.isNotEmpty) {
       await _storage.setString(StorageKeys.deviceCode, _deviceCode);
     } else {
       await _storage.remove(StorageKeys.deviceCode);
     }
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _heartbeatTimer?.cancel();
+    super.dispose();
   }
 
   void _setBusy(bool value) {

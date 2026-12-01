@@ -1,19 +1,26 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../core/theme/app_theme.dart';
 import '../core/utils/responsive.dart';
 import '../models/api_response.dart';
+import '../models/heartbeat_models.dart';
 import '../state/app_controller.dart';
+import '../widgets/auto_launch_setup_dialog.dart';
 import '../widgets/dr_publish_logo.dart';
 import 'login_screen.dart';
+import 'player_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.controller});
+  const HomeScreen({
+    super.key,
+    required this.controller,
+    this.autoOpenPlayerOnPair = true,
+  });
 
   final AppController controller;
+  final bool autoOpenPlayerOnPair;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -21,25 +28,59 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   late final TextEditingController _deviceCodeController;
+  bool _autoNavigatedToPlayer = false;
 
   @override
   void initState() {
     super.initState();
     _deviceCodeController =
         TextEditingController(text: widget.controller.deviceCode);
-    if (!widget.controller.isInitialized) {
-      widget.controller.initialize().then((_) {
-        if (mounted &&
-            _deviceCodeController.text.isEmpty &&
-            widget.controller.deviceCode.isNotEmpty) {
-          _deviceCodeController.text = widget.controller.deviceCode;
-        }
+    widget.controller.addListener(_onControllerChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!widget.controller.isInitialized) {
+        await widget.controller.initialize();
+      }
+      if (!mounted) return;
+      if (_deviceCodeController.text.isEmpty &&
+          widget.controller.deviceCode.isNotEmpty) {
+        _deviceCodeController.text = widget.controller.deviceCode;
+      }
+      if (widget.controller.autoStartHeartbeat &&
+          widget.controller.isAuthenticated &&
+          widget.controller.deviceCode.isNotEmpty) {
+        await widget.controller.ensureHeartbeatRunning(sendImmediately: true);
+      }
+      _checkAutoOpenPlayer();
+      if (mounted && !_autoNavigatedToPlayer) {
+        await AutoLaunchSetupDialog.showIfNeeded(context, widget.controller);
+      }
+    });
+  }
+
+  void _onControllerChanged() {
+    _checkAutoOpenPlayer();
+  }
+
+  void _checkAutoOpenPlayer() {
+    if (!mounted || _autoNavigatedToPlayer || !widget.autoOpenPlayerOnPair) {
+      return;
+    }
+    if (widget.controller.isDevicePaired) {
+      _autoNavigatedToPlayer = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => PlayerScreen(controller: widget.controller),
+          ),
+        );
       });
     }
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _deviceCodeController.dispose();
     super.dispose();
   }
@@ -74,18 +115,54 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _sendHeartbeatNow() async {
+    final code = _deviceCodeController.text.trim().toUpperCase();
+    if (code.isNotEmpty && code != widget.controller.deviceCode) {
+      await widget.controller.setLocalDeviceCode(code);
+    }
+    if (widget.controller.autoStartHeartbeat) {
+      await widget.controller.ensureHeartbeatRunning(sendImmediately: false);
+    }
+    final res = await widget.controller.sendHeartbeatNow();
+    final snackMsg = res.message
+        .replaceAll(RegExp(r'player heartbeat', caseSensitive: false), 'Live sync')
+        .replaceAll(RegExp(r'heartbeat', caseSensitive: false), 'auto-sync');
+    _showSnack(
+      snackMsg.isNotEmpty
+          ? snackMsg
+          : (res.isSuccess ? 'Sync complete' : 'Sync failed'),
+      isError: !res.isSuccess,
+    );
+  }
+
   Future<void> _refreshAll() async {
     await widget.controller.refreshDeviceInfo();
     if (_deviceCodeController.text.trim().isEmpty &&
         widget.controller.deviceCode.isNotEmpty) {
       _deviceCodeController.text = widget.controller.deviceCode;
     }
-    final code = _deviceCodeController.text.trim().toUpperCase();
-    if (widget.controller.deviceId != null && code.isNotEmpty) {
-      await _registerDevice();
+    if (widget.controller.deviceCode.isNotEmpty) {
+      await _sendHeartbeatNow();
     } else {
       _showSnack('Device info refreshed.');
     }
+  }
+
+  Future<void> _launchPlayer() async {
+    final code = _deviceCodeController.text.trim().toUpperCase();
+    if (code.isEmpty) {
+      _showSnack('Enter or register a device code first.', isError: true);
+      return;
+    }
+    if (code != widget.controller.deviceCode) {
+      await widget.controller.setLocalDeviceCode(code);
+    }
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlayerScreen(controller: widget.controller),
+      ),
+    );
   }
 
   Future<void> _confirmLogout() async {
@@ -96,7 +173,7 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('Sign Out'),
         content: const SingleChildScrollView(
           child: Text(
-            'Sign out of this account and clear stored session & device tokens?',
+            'Sign out of this account, stop background auto-sync, and clear stored session tokens?',
           ),
         ),
         actions: [
@@ -149,15 +226,33 @@ class _HomeScreenState extends State<HomeScreen> {
           onRegister: _registerDevice,
         );
 
-        final logSection = _ApiLogSection(
-          apiLogs: ctrl.apiLogs,
-          onClear: ctrl.clearLogs,
-          onCopied: () => _showSnack('API response copied'),
+        final heartbeatCard = _SyncStatusCard(
+          controller: ctrl,
+          onSendNow: _sendHeartbeatNow,
         );
 
-        return DefaultTabController(
-          length: 2,
-          child: Scaffold(
+        final contentSection = _PlayerSyncSection(
+          controller: ctrl,
+          onSyncNow: _sendHeartbeatNow,
+          onLaunchPlayer: _launchPlayer,
+        );
+
+        final logSection = _ApiLogSection(
+          nativeStats: ctrl.nativeHeartbeatStats,
+        );
+
+        return PopScope(
+          canPop: !ctrl.isDefaultLauncher || Navigator.of(context).canPop(),
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && ctrl.isDefaultLauncher) {
+              _showSnack(
+                'dr_publish is your Default Home App. Use Settings to switch.',
+              );
+            }
+          },
+          child: DefaultTabController(
+            length: 3,
+            child: Scaffold(
             appBar: AppBar(
               titleSpacing: 16,
               title: const Row(
@@ -191,16 +286,16 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               actions: [
                 IconButton(
+                  tooltip: 'Settings',
+                  onPressed: () =>
+                      AutoLaunchSetupDialog.showSettings(context, ctrl),
+                  icon: const Icon(Icons.settings_rounded),
+                ),
+                IconButton(
                   tooltip: 'Refresh',
                   onPressed: ctrl.isBusy ? null : _refreshAll,
                   icon: const Icon(Icons.refresh_rounded),
                 ),
-                // Commented out API Settings button per request
-                // IconButton(
-                //   tooltip: 'API Settings',
-                //   onPressed: _openEndpointSettings,
-                //   icon: const Icon(Icons.tune_rounded),
-                // ),
                 IconButton(
                   tooltip: 'Sign Out',
                   onPressed: _confirmLogout,
@@ -232,12 +327,28 @@ class _HomeScreenState extends State<HomeScreen> {
                                   children: [
                                     Expanded(
                                       flex: 5,
-                                      child: deviceCard,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          deviceCard,
+                                          const SizedBox(height: 16),
+                                          heartbeatCard,
+                                        ],
+                                      ),
                                     ),
                                     const SizedBox(width: 16),
                                     Expanded(
                                       flex: 5,
-                                      child: logSection,
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          contentSection,
+                                          const SizedBox(height: 16),
+                                          logSection,
+                                        ],
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -281,6 +392,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                             tabs: const [
                               Tab(text: 'Device'),
+                              Tab(text: 'Content'),
                               Tab(text: 'Logs'),
                             ],
                           ),
@@ -289,7 +401,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       Expanded(
                         child: TabBarView(
                           children: [
-                            // Tab 1: Device & Account
+                            // Tab 1: Device & Heartbeat
                             RefreshIndicator(
                               onRefresh: _refreshAll,
                               child: SingleChildScrollView(
@@ -307,13 +419,31 @@ class _HomeScreenState extends State<HomeScreen> {
                                         _AccountSummaryCard(controller: ctrl),
                                         const SizedBox(height: 16),
                                         deviceCard,
+                                        const SizedBox(height: 16),
+                                        heartbeatCard,
                                       ],
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                            // Tab 2: API Response Logs
+                            // Tab 2: Player Sync & Content
+                            RefreshIndicator(
+                              onRefresh: _refreshAll,
+                              child: SingleChildScrollView(
+                                physics:
+                                    const AlwaysScrollableScrollPhysics(),
+                                padding: padding,
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 640),
+                                    child: contentSection,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            // Tab 3: API Response Logs
                             RefreshIndicator(
                               onRefresh: _refreshAll,
                               child: SingleChildScrollView(
@@ -338,6 +468,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
+        ),
         );
       },
     );
@@ -394,14 +525,6 @@ class _AccountSummaryCard extends StatelessWidget {
                     ),
                   ),
                 // Commented out Account & Token details below name per request
-                // const SizedBox(height: 3),
-                // Text(
-                //   'Account #${controller.accountId}',
-                //   style: const TextStyle(
-                //     fontSize: 12,
-                //     color: AppColors.textSecondary,
-                //   ),
-                // ),
               ],
             );
 
@@ -505,16 +628,20 @@ class _DeviceRegistrationCard extends StatelessWidget {
             const SizedBox(height: 14),
             TextField(
               controller: deviceCodeController,
+              readOnly: controller.isDevicePaired,
               textCapitalization: TextCapitalization.characters,
               decoration: InputDecoration(
                 labelText: 'Device Code',
                 hintText: 'Enter or detect device code',
                 prefixIcon: const Icon(Icons.qr_code_rounded),
-                suffixIcon: IconButton(
-                  tooltip: 'Detect Device ID',
-                  onPressed: controller.isBusy ? null : onDetectHardwareCode,
-                  icon: const Icon(Icons.perm_device_info_rounded),
-                ),
+                suffixIcon: controller.isDevicePaired
+                    ? null
+                    : IconButton(
+                        tooltip: 'Detect Device ID',
+                        onPressed:
+                            controller.isBusy ? null : onDetectHardwareCode,
+                        icon: const Icon(Icons.perm_device_info_rounded),
+                      ),
               ),
             ),
             const SizedBox(height: 12),
@@ -527,31 +654,334 @@ class _DeviceRegistrationCard extends StatelessWidget {
                 if (info != null && info.displayOs.isNotEmpty)
                   _MetricChip(label: 'OS', value: info.displayOs),
                 _MetricChip(label: 'Display', value: '${pxW}x$pxH px'),
-                if (info != null && info.displayAppVersion.isNotEmpty)
-                  _MetricChip(label: 'App', value: 'v${info.displayAppVersion}'),
               ],
             ),
-            if (controller.deviceId != null) ...[
-              const SizedBox(height: 12),
+            if (!controller.isDevicePaired) ...[
+              const SizedBox(height: 14),
+              GradientActionButton(
+                label: 'Register Device',
+                icon: Icons.link_rounded,
+                isLoading: controller.isBusy,
+                onPressed: onRegister,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SyncStatusCard extends StatelessWidget {
+  const _SyncStatusCard({
+    required this.controller,
+    required this.onSendNow,
+  });
+
+  final AppController controller;
+  final VoidCallback onSendNow;
+
+  @override
+  Widget build(BuildContext context) {
+    final hb = controller.heartbeatData;
+    final deviceStatus = hb?.device?.deviceStatus ?? '';
+    final lastSeen = hb?.device?.lastSeen ??
+        controller.nativeHeartbeatStats['lastAt'] ??
+        '';
+    final nativeCount = controller.nativeHeartbeatStats['count'] ?? '0';
+    final active = controller.isHeartbeatActive;
+    final rawStatusMsg = controller.lastHeartbeatMessage.trim();
+    final statusMsg = rawStatusMsg
+        .replaceAll(RegExp(r'player heartbeat', caseSensitive: false), 'Live sync')
+        .replaceAll(RegExp(r'heartbeat', caseSensitive: false), 'auto-sync');
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.sync_rounded,
+                  color: AppColors.accent,
+                  size: 22,
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Auto Sync Status',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Sync Now',
+                  onPressed: controller.isBusy ? null : onSendNow,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+                StatusPill(
+                  label: active ? 'ACTIVE (1M)' : 'IDLE',
+                  color: active ? AppColors.success : AppColors.textMuted,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                if (deviceStatus.isNotEmpty)
+                  _MetricChip(
+                    label: 'Device Status',
+                    value: deviceStatus.toUpperCase(),
+                  ),
+                if (lastSeen.isNotEmpty)
+                  _MetricChip(label: 'Last Seen', value: lastSeen),
+                _MetricChip(label: 'Sync Count', value: nativeCount),
+              ],
+            ),
+            if (statusMsg.isNotEmpty) ...[
+              const SizedBox(height: 10),
               Text(
-                'Registered Device ID: ${controller.deviceId} • Code: ${controller.deviceCode}'
-                '${controller.lastRegisterMessage.isNotEmpty ? ' • ${controller.lastRegisterMessage}' : ''}',
+                statusMsg,
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 12,
                   color: AppColors.textSecondary,
                 ),
               ),
             ],
-            const SizedBox(height: 14),
-            GradientActionButton(
-              label: 'Register Device',
-              icon: Icons.link_rounded,
-              isLoading: controller.isBusy,
-              onPressed: onRegister,
-            ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PlayerSyncSection extends StatelessWidget {
+  const _PlayerSyncSection({
+    required this.controller,
+    required this.onSyncNow,
+    required this.onLaunchPlayer,
+  });
+
+  final AppController controller;
+  final VoidCallback onSyncNow;
+  final VoidCallback onLaunchPlayer;
+
+  @override
+  Widget build(BuildContext context) {
+    final sync = controller.heartbeatData?.playerSync;
+    final items = sync?.content ?? const <HeartbeatCreativeItem>[];
+    final isOff = sync?.isScreenOff ?? false;
+    final statusColor = sync == null
+        ? AppColors.textMuted
+        : (isOff ? AppColors.error : AppColors.success);
+    final statusLabel = sync == null
+        ? 'NOT SYNCED'
+        : (sync.screenStatus.isNotEmpty
+            ? 'SCREEN ${sync.screenStatus.toUpperCase()}'
+            : (isOff ? 'SCREEN OFF' : 'READY'));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.monitor_heart_outlined,
+                      color: AppColors.accent,
+                      size: 22,
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Player Sync & Schedule',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Sync Now',
+                      onPressed: controller.isBusy ? null : onSyncNow,
+                      icon: const Icon(Icons.sync_rounded),
+                    ),
+                    StatusPill(label: statusLabel, color: statusColor),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (sync != null) ...[
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      if (sync.screenName.isNotEmpty || sync.screenId != null)
+                        _MetricChip(
+                          label: 'Screen',
+                          value: sync.screenName.isNotEmpty
+                              ? '${sync.screenName} (#${sync.screenId ?? ''})'
+                              : '#${sync.screenId}',
+                        ),
+                      if (sync.orientation.isNotEmpty)
+                        _MetricChip(
+                          label: 'Orientation',
+                          value: sync.orientation.toUpperCase(),
+                        ),
+                      if (sync.mode.isNotEmpty)
+                        _MetricChip(
+                          label: 'Mode',
+                          value: sync.mode.toUpperCase(),
+                        ),
+                      _MetricChip(
+                        label: 'Creatives',
+                        value: '${items.length}',
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                ] else ...[
+                  const Text(
+                    'Tap sync above or pull down to sync and fetch assigned screen schedule.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                GradientActionButton(
+                  label: 'Start Player',
+                  icon: Icons.play_arrow_rounded,
+                  onPressed: onLaunchPlayer,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (sync != null) ...[
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.queue_play_next_rounded,
+                        color: AppColors.accent,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Scheduled Creatives (${items.length})',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (items.isEmpty)
+                    Text(
+                      isOff
+                          ? 'Screen is currently turned off from CMS.'
+                          : 'No creatives scheduled.',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: AppColors.textSecondary,
+                      ),
+                    )
+                  else
+                    ...items.map(
+                      (item) => Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceElevated,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.cardBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: AppColors.background,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                item.isVideo
+                                    ? Icons.videocam_outlined
+                                    : Icons.image_outlined,
+                                color: AppColors.accent,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    [
+                                      if (item.playlistName.isNotEmpty)
+                                        'Playlist ${item.playlistName}',
+                                      if (item.playMode.isNotEmpty)
+                                        item.playMode,
+                                      if (item.duration > 0) '${item.duration}s',
+                                      'Loops: ${item.loopCount}',
+                                    ].join(' • '),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            StatusPill(
+                              label: item.type.toUpperCase(),
+                              color: AppColors.info,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -595,27 +1025,50 @@ class _MetricChip extends StatelessWidget {
 
 class _ApiLogSection extends StatelessWidget {
   const _ApiLogSection({
-    required this.apiLogs,
-    required this.onClear,
-    required this.onCopied,
+    required this.nativeStats,
   });
 
-  final List<ApiLogEntry> apiLogs;
-  final VoidCallback onClear;
-  final VoidCallback onCopied;
+  final Map<String, String> nativeStats;
 
-  String _formatJson(String raw) {
-    if (raw.trim().isEmpty) return '';
+  _ParsedApiSummary? _parseSummary(String raw) {
+    if (raw.trim().isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
-      return const JsonEncoder.withIndent('  ').convert(decoded);
+      final map = JsonParse.asMap(decoded);
+      if (map == null) return null;
+      final message = JsonParse.asString(map['message']);
+      final hb = HeartbeatResponseData.tryFromDynamic(map['data']);
+      return _ParsedApiSummary(message: message, heartbeat: hb);
     } catch (_) {
-      return raw;
+      return null;
     }
+  }
+
+  String _cleanMessage(String raw) {
+    return raw
+        .replaceAll(RegExp(r'player heartbeat', caseSensitive: false), 'Live sync')
+        .replaceAll(RegExp(r'heartbeat', caseSensitive: false), 'auto-sync')
+        .trim();
   }
 
   @override
   Widget build(BuildContext context) {
+    final nativeBody = nativeStats['body'] ?? '';
+    final nativeAt = nativeStats['lastAt'] ?? '';
+    final nativeParsed = _parseSummary(nativeBody);
+    final nativeHb = nativeParsed?.heartbeat;
+    final nativeOk = nativeStats['status'] == 'ok';
+    final nativeEnabled = nativeStats['enabled'] == 'true';
+    final statusLabel = nativeBody.isNotEmpty
+        ? (nativeOk ? 'Synced' : 'Failed')
+        : (nativeEnabled ? 'Active' : 'Waiting');
+    final statusColor = nativeBody.isNotEmpty
+        ? (nativeOk ? AppColors.success : AppColors.error)
+        : (nativeEnabled ? AppColors.success : AppColors.textMuted);
+    final cleanMsg = nativeParsed != null && nativeParsed.message.isNotEmpty
+        ? _cleanMessage(nativeParsed.message)
+        : '';
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(18),
@@ -625,126 +1078,103 @@ class _ApiLogSection extends StatelessWidget {
             Row(
               children: [
                 const Icon(
-                  Icons.http_rounded,
+                  Icons.sync_lock_rounded,
                   color: AppColors.accent,
                   size: 20,
                 ),
                 const SizedBox(width: 8),
-                Expanded(
+                const Expanded(
                   child: Text(
-                    'API Responses (${apiLogs.length})',
-                    style: const TextStyle(
+                    'Background Sync',
+                    style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
-                if (apiLogs.isNotEmpty)
-                  TextButton(
-                    onPressed: onClear,
-                    child: const Text('Clear'),
-                  ),
+                const SizedBox(width: 8),
+                StatusPill(
+                  label: statusLabel,
+                  color: statusColor,
+                ),
               ],
             ),
-            const SizedBox(height: 8),
-            if (apiLogs.isEmpty)
+            const SizedBox(height: 10),
+            if (nativeBody.isEmpty) ...[
               const Text(
-                'No API calls logged yet. Login or register a device to inspect API responses.',
-                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
-              )
-            else
-              ...apiLogs.take(20).map((entry) {
-                final color = entry.success ? AppColors.success : AppColors.error;
-                final hh = entry.timestamp.hour.toString().padLeft(2, '0');
-                final mm = entry.timestamp.minute.toString().padLeft(2, '0');
-                final ss = entry.timestamp.second.toString().padLeft(2, '0');
-                final formattedResp = _formatJson(entry.rawResponse);
-                final displayBody =
-                    formattedResp.isNotEmpty ? formattedResp : entry.message;
-
-                return Container(
-                  margin: const EdgeInsets.only(top: 10),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceElevated,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.cardBorder),
+                'Background auto-sync runs automatically every 1 minute to keep this screen connected.',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+            ] else ...[
+              if (cleanMsg.isNotEmpty) ...[
+                Text(
+                  cleanMsg,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          StatusPill(
-                            label: entry.httpStatusCode != null
-                                ? 'HTTP ${entry.httpStatusCode}'
-                                : (entry.success ? 'OK' : 'ERR'),
-                            color: color,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              entry.endpointPath,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            '${entry.durationMs}ms',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: AppColors.textMuted,
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Copy response',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.copy_rounded, size: 16),
-                            onPressed: () {
-                              Clipboard.setData(
-                                ClipboardData(text: displayBody),
-                              );
-                              onCopied();
-                            },
-                          ),
-                        ],
+                ),
+                const SizedBox(height: 10),
+              ],
+              if (nativeHb != null) ...[
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    if (nativeHb.device?.deviceStatus.isNotEmpty == true)
+                      _MetricChip(
+                        label: 'Device',
+                        value: nativeHb.device!.deviceStatus.toUpperCase(),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '[$hh:$mm:$ss] Req: ${jsonEncode(entry.requestBody)}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.textSecondary,
-                        ),
+                    if (nativeHb.playerSync?.screenName.isNotEmpty == true)
+                      _MetricChip(
+                        label: 'Screen',
+                        value: nativeHb.playerSync!.screenName,
                       ),
-                      const SizedBox(height: 6),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.background,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: SelectableText(
-                          displayBody,
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                            color: AppColors.textPrimary,
-                          ),
-                        ),
+                    if (nativeHb.playerSync?.orientation.isNotEmpty == true)
+                      _MetricChip(
+                        label: 'Orientation',
+                        value: nativeHb.playerSync!.orientation.toUpperCase(),
                       ),
-                    ],
-                  ),
-                );
-              }),
+                    if (nativeHb.playerSync != null)
+                      _MetricChip(
+                        label: 'Media',
+                        value: nativeHb.playerSync!.content.isNotEmpty
+                            ? nativeHb.playerSync!.content.first.displayName
+                            : 'None',
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+              ],
+            ],
+            Text(
+              nativeAt.isNotEmpty
+                  ? 'Last run: $nativeAt • Total runs: ${nativeStats['count'] ?? '0'}'
+                  : 'Total runs: ${nativeStats['count'] ?? '0'}',
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
+            ),
           ],
         ),
       ),
     );
   }
+}
+
+class _ParsedApiSummary {
+  const _ParsedApiSummary({
+    required this.message,
+    this.heartbeat,
+  });
+
+  final String message;
+  final HeartbeatResponseData? heartbeat;
 }

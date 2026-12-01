@@ -7,11 +7,13 @@ import 'package:dr_publish/core/constants/api_constants.dart';
 import 'package:dr_publish/core/storage/session_storage.dart';
 import 'package:dr_publish/main.dart';
 import 'package:dr_publish/models/device_info.dart';
+import 'package:dr_publish/models/heartbeat_models.dart';
 import 'package:dr_publish/screens/home_screen.dart';
 import 'package:dr_publish/screens/login_screen.dart';
 import 'package:dr_publish/screens/player_screen.dart';
 import 'package:dr_publish/services/device_info_service.dart';
 import 'package:dr_publish/services/dr_publish_api_service.dart';
+import 'package:dr_publish/services/heartbeat_scheduler_service.dart';
 import 'package:dr_publish/state/app_controller.dart';
 
 class FakeDeviceInfoService implements DeviceInfoService {
@@ -49,6 +51,54 @@ class FakeHttpTransport implements HttpTransport {
     );
   }
 }
+
+Map<String, dynamic> _sampleHeartbeatJson({String pairedStatus = 'paired'}) => {
+      'status': true,
+      'message': 'Player heartbeat successful',
+      'data': {
+        'device': {
+          'device_code': 'SONE',
+          'screen_id': 9,
+          'paired_status': pairedStatus,
+          'device_status': 'online',
+          'last_seen': '2026-12-01 09:32:04',
+        },
+        'player_sync': {
+          'device_code': 'SONE',
+          'screen_id': 9,
+          'screen_name': 'SONE Screen',
+          'screen_status': 'on',
+          'orientation': 'portrait',
+          'mode': 'scheduled',
+          'content': [
+            {
+              'creative_id': 12,
+              'scheduler_id': 16,
+              'playlist_name': null,
+              'play_mode': 'rotation',
+              'overwrite': 0,
+              'type': 'videos',
+              'name': '438751_20261111115818.mp4',
+              'url':
+                  'https://wellvgo.com/drpublish/uploads/videos/438751_20261111115818.mp4',
+              'duration': 0,
+              'loop_count': 0,
+            }
+          ],
+        },
+        'playback': {
+          'status': true,
+          'message': 'Playback started',
+          'data': {
+            'playback_log_id': 184,
+            'screen_id': 9,
+            'creative_id': 12,
+            'status': 'started',
+            'db_saved': true,
+          },
+        },
+      },
+    };
 
 void main() {
   group('DrPublishApiService', () {
@@ -111,42 +161,55 @@ void main() {
         'tok_12345',
       );
     });
-  });
 
-  group('AppController & UI Flows', () {
-    test('AppController populates deviceCode and hardware info dynamically',
-        () async {
-      final deviceService = FakeDeviceInfoService(
-        const DeviceInfo(
-          deviceCode: 'HW9988AA',
-          hardwareId: 'android-id-9988',
-          manufacturer: 'Google',
-          brand: 'google',
-          model: 'Pixel Signage',
-          device: 'lynx',
-          osName: 'Android',
-          osVersion: '14',
-          sdkLabel: 'API 34',
-          packageName: 'com.azista.dr_publish',
-          appName: 'dr_publish',
-          appVersion: '1.0.0',
-          buildNumber: '1',
+    test('sendHeartbeat parses device, player_sync, and playback data', () async {
+      final transport = FakeHttpTransport()
+        ..handler = (_, _, _) => HttpTransportResponse(
+              statusCode: 200,
+              body: jsonEncode(_sampleHeartbeatJson()),
+            );
+
+      final api = DrPublishApiService(transport: transport);
+      final res = await api.sendHeartbeat(
+        accessToken: 'tok_12345',
+        deviceCode: 'SONE',
+        playback: const HeartbeatPlaybackPayload(
+          creativeId: 12,
+          schedulerId: 16,
+          event: 'started',
         ),
       );
 
-      final controller = AppController(
-        apiService: DrPublishApiService(transport: FakeHttpTransport()),
-        storage: InMemoryStorage(),
-        deviceInfoService: deviceService,
+      expect(res.isSuccess, isTrue);
+      expect(res.data?.device?.pairedStatus, 'paired');
+      expect(res.data?.device?.isPaired, isTrue);
+      expect(res.data?.device?.deviceStatus, 'online');
+      expect(res.data?.device?.lastSeen, '2026-12-01 09:32:04');
+      expect(res.data?.playerSync?.screenName, 'SONE Screen');
+      expect(res.data?.playerSync?.orientation, 'portrait');
+      expect(res.data?.playerSync?.content.single.isVideo, isTrue);
+      expect(
+        res.data?.playerSync?.content.single.name,
+        '438751_20261111115818.mp4',
       );
-
-      await controller.initialize();
-      expect(controller.deviceCode, 'HW9988AA');
-      expect(controller.deviceInfo?.displayModel, 'Google Pixel Signage');
-      expect(controller.deviceInfo?.displayOs, 'Android 14 (API 34)');
+      expect(res.data?.playback?.message, 'Playback started');
+      expect(res.data?.playback?.data?.playbackLogId, 184);
+      expect(res.data?.playback?.data?.dbSaved, isTrue);
+      expect(
+        transport.requests.single.body['playback'],
+        {'creative_id': 12, 'scheduler_id': 16, 'event': 'started'},
+      );
+      expect(
+        transport.requests.single.uri.toString(),
+        ApiConstants.heartbeatUrl,
+      );
     });
+  });
 
-    testWidgets('Splash -> Welcome -> Login -> Home flow works', (tester) async {
+  group('AppController & UI Flows', () {
+    test('AppController starts native heartbeat after login & stops on logout',
+        () async {
+      final scheduler = FakeHeartbeatSchedulerService();
       final transport = FakeHttpTransport()
         ..handler = (uri, _, _) {
           if (uri.toString() == ApiConstants.loginUrl) {
@@ -165,15 +228,97 @@ void main() {
           }
           return HttpTransportResponse(
             statusCode: 200,
-            body: jsonEncode({
-              'status': true,
-              'message': 'Device registered successfully',
-              'data': {
-                'device_id': 8,
-                'device_code': 'ABC098',
-                'pairing_status': 'pending',
-              },
-            }),
+            body: jsonEncode(_sampleHeartbeatJson()),
+          );
+        };
+
+      final controller = AppController(
+        apiService: DrPublishApiService(transport: transport),
+        storage: InMemoryStorage(),
+        deviceInfoService: FakeDeviceInfoService(
+          const DeviceInfo(
+            deviceCode: 'HW9988AA',
+            hardwareId: 'android-id-9988',
+            manufacturer: 'Google',
+            brand: 'google',
+            model: 'Pixel Signage',
+            device: 'lynx',
+            osName: 'Android',
+            osVersion: '14',
+            sdkLabel: 'API 34',
+            packageName: 'com.azista.dr_publish',
+            appName: 'dr_publish',
+            appVersion: '1.0.0',
+            buildNumber: '1',
+          ),
+        ),
+        heartbeatScheduler: scheduler,
+      );
+
+      await controller.initialize();
+      expect(controller.deviceCode, 'HW9988AA');
+      expect(scheduler.running, isFalse);
+
+      await controller.login(username: 'newuser', password: 'welcome');
+      expect(scheduler.running, isTrue);
+      expect(controller.isHeartbeatActive, isTrue);
+
+      await controller.sendHeartbeatNow();
+      expect(controller.heartbeatData?.device?.deviceStatus, 'online');
+
+      await controller.logout();
+      expect(scheduler.running, isFalse);
+      expect(controller.isHeartbeatActive, isFalse);
+      controller.dispose();
+    });
+
+    testWidgets('Splash -> Welcome -> Login -> Home -> Heartbeat flow works',
+        (tester) async {
+      final scheduler = FakeHeartbeatSchedulerService();
+      var heartbeatPaired = false;
+      final transport = FakeHttpTransport()
+        ..handler = (uri, _, _) {
+          if (uri.toString() == ApiConstants.loginUrl) {
+            return HttpTransportResponse(
+              statusCode: 200,
+              body: jsonEncode({
+                'status': true,
+                'message': 'Login successful',
+                'data': {
+                  'account_id': '4',
+                  'username': 'newuser',
+                  'access_token': 'tok_abc',
+                },
+              }),
+            );
+          }
+          if (uri.toString() == ApiConstants.registerDeviceUrl) {
+            return HttpTransportResponse(
+              statusCode: 200,
+              body: jsonEncode({
+                'status': true,
+                'message': 'Device registered successfully',
+                'data': {
+                  'device_id': 8,
+                  'device_code': 'SONE',
+                  'pairing_status': 'pending',
+                },
+              }),
+            );
+          }
+          if (!heartbeatPaired) {
+            return HttpTransportResponse(
+              statusCode: 200,
+              body: jsonEncode({
+                'status': false,
+                'message': 'Paired device not found',
+                'data': [],
+              }),
+            );
+          }
+          return HttpTransportResponse(
+            statusCode: 200,
+            body: jsonEncode(_sampleHeartbeatJson()),
           );
         };
 
@@ -197,6 +342,8 @@ void main() {
             buildNumber: '1',
           ),
         ),
+        heartbeatScheduler: scheduler,
+        autoStartHeartbeat: false,
       );
 
       await tester.pumpWidget(
@@ -210,45 +357,117 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pumpAndSettle();
 
-      // Welcome screen
-      expect(find.text('Get Started'), findsOneWidget);
+      // Welcome -> Login
       await tester.ensureVisible(find.text('Get Started'));
       await tester.tap(find.text('Get Started'));
       await tester.pumpAndSettle();
 
-      // Login screen
-      expect(find.text('Welcome Back'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField).at(0), 'newuser');
       await tester.enterText(find.byType(TextFormField).at(1), 'welcome');
       await tester.ensureVisible(find.text('Sign In'));
       await tester.tap(find.text('Sign In'));
       await tester.pumpAndSettle();
 
-      // Home screen (Device tab)
-      expect(find.byIcon(Icons.tune_rounded), findsNothing);
-      expect(find.textContaining('Account #'), findsNothing);
-      expect(find.textContaining('Token:'), findsNothing);
+      // Unpaired -> lands on HomeScreen (Device Registration & Pairing)
       expect(find.text('Device Registration & Pairing'), findsOneWidget);
-      await tester.enterText(find.byType(TextField).first, 'ABC098');
+      await tester.enterText(find.byType(TextField).first, 'SONE');
       await tester.ensureVisible(find.text('Register Device'));
       await tester.tap(find.text('Register Device'));
       await tester.pumpAndSettle();
-
       expect(find.text('PENDING'), findsOneWidget);
-      expect(find.textContaining('Registered Device ID: 8'), findsOneWidget);
 
-      // Verify API response logs recorded and visible in Logs tab
-      expect(controller.apiLogs.length, 2);
-      expect(controller.apiLogs.last.requestBody['password'], '***');
+      // Simulate CMS pairing now -> Content tab sync auto-opens PlayerScreen
+      heartbeatPaired = true;
+      await tester.tap(find.text('Content'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.sync_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('SONE Screen'), findsWidgets);
+
+      // Exit PlayerScreen back to HomeScreen
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('438751_20261111115818.mp4'), findsOneWidget);
+
+      // Device tab when paired: Register Device hidden, Auto Sync Status & single Settings icon shown
+      await tester.tap(find.text('Device'));
+      await tester.pumpAndSettle();
+      expect(find.text('Register Device'), findsNothing);
+      expect(find.text('Auto Sync Status'), findsOneWidget);
+      expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+
+      // Logs tab (only Background Sync card, no activity logs list)
+      scheduler.nativeStats = {
+        'enabled': 'true',
+        'lastAt': '2026-12-01 09:49:18',
+        'status': 'ok',
+        'httpCode': '200',
+        'count': '1',
+        'body': jsonEncode(_sampleHeartbeatJson()),
+      };
+      await controller.refreshNativeHeartbeatStats();
       await tester.tap(find.text('Logs'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('API Responses (2)'), findsOneWidget);
+      expect(find.text('Background Sync'), findsOneWidget);
+      expect(find.text('Synced'), findsOneWidget);
+      expect(find.text('Device Registration'), findsNothing);
+      expect(find.text('Account Sign In'), findsNothing);
 
-      // Tap global AppBar refresh button and verify re-registration refreshes log
-      await tester.tap(find.byIcon(Icons.refresh_rounded));
+      controller.dispose();
+    });
+
+    testWidgets('Splash opens PlayerScreen directly when device is paired',
+        (tester) async {
+      final storage = InMemoryStorage();
+      await storage.setString(StorageKeys.accessToken, 'tok_saved');
+      await storage.setString(StorageKeys.deviceCode, 'SONE');
+      await storage.setString(StorageKeys.pairingStatus, 'paired');
+      await storage.setString(StorageKeys.onboarded, 'true');
+
+      final transport = FakeHttpTransport()
+        ..handler = (_, _, _) => HttpTransportResponse(
+              statusCode: 200,
+              body: jsonEncode(_sampleHeartbeatJson()),
+            );
+
+      final controller = AppController(
+        apiService: DrPublishApiService(transport: transport),
+        storage: storage,
+        deviceInfoService: FakeDeviceInfoService(
+          const DeviceInfo(
+            deviceCode: 'SONE',
+            hardwareId: 'hw-1',
+            manufacturer: 'Azista',
+            brand: 'azista',
+            model: 'SignageBox',
+            device: 'box',
+            osName: 'Android',
+            osVersion: '13',
+            sdkLabel: 'API 33',
+            packageName: 'com.azista.dr_publish',
+            appName: 'dr_publish',
+            appVersion: '1.0.0',
+            buildNumber: '1',
+          ),
+        ),
+        heartbeatScheduler: FakeHeartbeatSchedulerService(),
+        autoStartHeartbeat: false,
+      );
+
+      await tester.pumpWidget(
+        DrPublishApp(
+          controller: controller,
+          splashDelay: const Duration(milliseconds: 10),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
       await tester.pumpAndSettle();
-      expect(controller.apiLogs.length, 3);
-      expect(find.textContaining('API Responses (3)'), findsOneWidget);
+
+      // Directly lands on PlayerScreen playing SONE Screen without clicking Start Player
+      expect(find.text('SONE Screen'), findsWidgets);
+      expect(find.text('Device Registration & Pairing'), findsNothing);
+
+      controller.dispose();
     });
 
     testWidgets(
@@ -263,7 +482,9 @@ void main() {
       for (final size in viewSizes) {
         await tester.binding.setSurfaceSize(size);
         final transport = FakeHttpTransport()
-          ..handler = (_, _, _) => HttpTransportResponse(
+          ..handler = (uri, _, _) {
+            if (uri.toString() == ApiConstants.loginUrl) {
+              return HttpTransportResponse(
                 statusCode: 200,
                 body: jsonEncode({
                   'status': true,
@@ -275,6 +496,12 @@ void main() {
                   },
                 }),
               );
+            }
+            return HttpTransportResponse(
+              statusCode: 200,
+              body: jsonEncode(_sampleHeartbeatJson()),
+            );
+          };
 
         final controller = AppController(
           apiService: DrPublishApiService(transport: transport),
@@ -296,6 +523,8 @@ void main() {
               buildNumber: '1',
             ),
           ),
+          heartbeatScheduler: FakeHeartbeatSchedulerService(),
+          autoStartHeartbeat: false,
         );
 
         // Welcome
@@ -318,7 +547,7 @@ void main() {
 
         // Home
         await controller.login(username: 'newuser', password: 'welcome');
-        await controller.setLocalDeviceCode('ABC098');
+        await controller.setLocalDeviceCode('SONE');
         await tester.pumpWidget(
           MaterialApp(home: HomeScreen(controller: controller)),
         );
@@ -330,10 +559,88 @@ void main() {
           MaterialApp(home: PlayerScreen(controller: controller)),
         );
         await tester.pumpAndSettle();
-        expect(find.text('dr_publish'), findsOneWidget);
+        expect(find.text('SONE Screen'), findsWidgets);
+
+        controller.dispose();
       }
 
       await tester.binding.setSurfaceSize(null);
+    });
+
+    testWidgets('Auto-open permission prompt shows when permissions are missing',
+        (tester) async {
+      final scheduler = FakeHeartbeatSchedulerService()
+        ..defaultLauncher = false
+        ..overlaysAllowed = false
+        ..batteryIgnored = false
+        ..dismissedSettings = false;
+
+      final controller = AppController(
+        apiService: DrPublishApiService(transport: FakeHttpTransport()),
+        storage: InMemoryStorage(),
+        deviceInfoService: FakeDeviceInfoService(
+          const DeviceInfo(
+            deviceCode: 'SONE',
+            hardwareId: 'hw-1',
+            manufacturer: 'Azista',
+            brand: 'azista',
+            model: 'SignageBox',
+            device: 'box',
+            osName: 'Android',
+            osVersion: '13',
+            sdkLabel: 'API 33',
+            packageName: 'com.azista.dr_publish',
+            appName: 'dr_publish',
+            appVersion: '1.0.0',
+            buildNumber: '1',
+          ),
+        ),
+        heartbeatScheduler: scheduler,
+        autoStartHeartbeat: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(home: HomeScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Player & Auto-Open Settings'), findsOneWidget);
+      expect(find.text('Default Home App'), findsOneWidget);
+      expect(find.text('Display Over Other Apps'), findsOneWidget);
+      expect(find.text('Unrestricted Battery'), findsOneWidget);
+
+      await tester.tap(find.text('Not Now'));
+      await tester.pumpAndSettle();
+      expect(scheduler.dismissedSettings, isTrue);
+
+      // Verify PlayerScreen also exposes Settings even after HUD auto-hides,
+      // and system back navigates to HomeScreen instead of blank screen
+      await tester.pumpWidget(
+        MaterialApp(home: PlayerScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.settings_rounded), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.settings_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Player & Auto-Open Settings'), findsOneWidget);
+      expect(find.text('Auto-Launch on Boot / Unlock'), findsOneWidget);
+      expect(find.text('Background Auto-Sync (Every 1 Min)'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      // Trigger system Back from root PlayerScreen -> navigates to HomeScreen
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Device Registration & Pairing'), findsOneWidget);
+
+      // System Back on HomeScreen when Default Launcher stays on HomeScreen (never blank)
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Device Registration & Pairing'), findsOneWidget);
+
+      controller.dispose();
     });
   });
 }

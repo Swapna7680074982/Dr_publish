@@ -6,6 +6,7 @@ import '../core/utils/responsive.dart';
 import '../state/app_controller.dart';
 import '../widgets/dr_publish_logo.dart';
 import 'home_screen.dart';
+import 'player_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.controller});
@@ -60,10 +61,13 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _submitting = false);
 
     if (response.isSuccess && widget.controller.isAuthenticated) {
+      await widget.controller.checkPairingAndSyncForLaunch();
+      if (!mounted) return;
+      final Widget nextScreen = widget.controller.isDevicePaired
+          ? PlayerScreen(controller: widget.controller)
+          : HomeScreen(controller: widget.controller);
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) => HomeScreen(controller: widget.controller),
-        ),
+        MaterialPageRoute<void>(builder: (_) => nextScreen),
       );
     } else {
       setState(() {
@@ -78,7 +82,10 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     final padding = Responsive.pagePadding(context);
 
-    return Scaffold(
+    return PopScope(
+      canPop:
+          !widget.controller.isDefaultLauncher || Navigator.of(context).canPop(),
+      child: Scaffold(
       body: Container(
         decoration: const BoxDecoration(
           gradient: RadialGradient(
@@ -303,6 +310,7 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 }

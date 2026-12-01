@@ -33,7 +33,10 @@ class WelcomeScreen extends StatelessWidget {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
-        return Scaffold(
+        return PopScope(
+          canPop:
+              !controller.isDefaultLauncher || Navigator.of(context).canPop(),
+          child: Scaffold(
       body: Container(
         decoration: const BoxDecoration(
           gradient: RadialGradient(
@@ -231,6 +234,7 @@ class WelcomeScreen extends StatelessWidget {
           ),
         ),
       ),
+        ),
         );
       },
     );

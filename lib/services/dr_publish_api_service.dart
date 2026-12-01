@@ -9,6 +9,7 @@ import '../core/constants/api_constants.dart';
 import '../models/api_response.dart';
 import '../models/auth_models.dart';
 import '../models/device_models.dart';
+import '../models/heartbeat_models.dart';
 
 class HttpTransportResponse {
   const HttpTransportResponse({
@@ -98,6 +99,22 @@ class DrPublishApiService {
       accessToken: accessToken,
       body: DeviceRegisterRequest(deviceCode: deviceCode).toJson(),
       parser: DeviceRegistrationData.tryFromDynamic,
+    );
+  }
+
+  Future<ApiResponse<HeartbeatResponseData>> sendHeartbeat({
+    required String accessToken,
+    required String deviceCode,
+    HeartbeatPlaybackPayload? playback,
+  }) async {
+    return _post<HeartbeatResponseData>(
+      url: ApiConstants.heartbeatUrl,
+      accessToken: accessToken,
+      body: HeartbeatRequest(
+        deviceCode: deviceCode,
+        playback: playback,
+      ).toJson(),
+      parser: HeartbeatResponseData.tryFromDynamic,
     );
   }
 

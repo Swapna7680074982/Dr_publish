@@ -5,7 +5,8 @@ class ApiConstants {
 
   static const String loginUrl = '$baseUrl/auth/login';
   static const String registerDeviceUrl = '$baseUrl/device/register';
-  // Will be replaced by a single unified API later
+  static const String heartbeatUrl = '$baseUrl/player/heartbeat';
+  // Will be replaced or unused while unified Heartbeat API is active
   // static const String defaultPlayerContentUrl = '$baseUrl/player/content';
   // static const String playbackLogUrl = '$baseUrl/player/playback-log';
 
@@ -14,5 +15,6 @@ class ApiConstants {
   static const String headerApiToken = 'X-API-Token';
 
   static const Duration requestTimeout = Duration(seconds: 20);
-  static const Duration defaultSyncInterval = Duration(seconds: 30);
+  static const Duration heartbeatInterval = Duration(minutes: 1);
+  static const Duration defaultSyncInterval = Duration(minutes: 1);
 }

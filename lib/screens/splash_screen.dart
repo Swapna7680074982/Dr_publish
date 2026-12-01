@@ -6,6 +6,7 @@ import '../state/app_controller.dart';
 import '../widgets/dr_publish_logo.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
+import 'player_screen.dart';
 import 'welcome_screen.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -52,9 +53,16 @@ class _SplashScreenState extends State<SplashScreen>
     ]);
     if (!mounted) return;
 
+    if (widget.controller.isAuthenticated) {
+      await widget.controller.checkPairingAndSyncForLaunch();
+      if (!mounted) return;
+    }
+
     final Widget nextScreen;
     if (widget.controller.isAuthenticated) {
-      nextScreen = HomeScreen(controller: widget.controller);
+      nextScreen = widget.controller.isDevicePaired
+          ? PlayerScreen(controller: widget.controller)
+          : HomeScreen(controller: widget.controller);
     } else if (widget.controller.isOnboarded) {
       nextScreen = LoginScreen(controller: widget.controller);
     } else {
