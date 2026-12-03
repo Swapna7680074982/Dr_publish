@@ -27,6 +27,7 @@ class AppController extends ChangeNotifier {
         _heartbeatScheduler =
             heartbeatScheduler ?? PlatformHeartbeatSchedulerService() {
     _api.onApiLog = _appendApiLog;
+    _heartbeatScheduler.setOnPermissionsUpdated(refreshNativeHeartbeatStats);
   }
 
   final DrPublishApiService _api;
@@ -478,6 +479,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _heartbeatTimer?.cancel();
+    _heartbeatScheduler.setOnPermissionsUpdated(null);
     super.dispose();
   }
 

@@ -34,7 +34,8 @@ class PlayerScreen extends StatefulWidget {
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends State<PlayerScreen> {
+class _PlayerScreenState extends State<PlayerScreen>
+    with WidgetsBindingObserver {
   Timer? _tickTimer;
   Timer? _hudHideTimer;
 
@@ -50,6 +51,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _scheduleHudAutoHide();
     widget.controller.addListener(_onControllerUpdated);
@@ -227,7 +229,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      widget.controller.refreshNativeHeartbeatStats();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerUpdated);
     _tickTimer?.cancel();
     _hudHideTimer?.cancel();

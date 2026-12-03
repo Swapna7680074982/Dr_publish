@@ -2,7 +2,9 @@ package com.azista.dr_publish
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.KeyguardManager
+import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,10 +19,16 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val REQUEST_CODE_HOME_ROLE = 3001
+        private const val REQUEST_CODE_SETTINGS_RETURN = 3002
+    }
+
     private val storageChannel = "com.azista.dr_publish/storage"
     private val deviceChannel = "com.azista.dr_publish/device"
-    private val heartbeatChannel = "com.azista.dr_publish/heartbeat"
+    private val heartbeatChannelName = "com.azista.dr_publish/heartbeat"
     private val videoViewType = "com.azista.dr_publish/video_view"
+    private var heartbeatMethodChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         configureShowWhenLocked()
@@ -29,7 +37,29 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         configureShowWhenLocked()
+        notifyPermissionsUpdated()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        notifyPermissionsUpdated()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_CODE_HOME_ROLE || requestCode == REQUEST_CODE_SETTINGS_RETURN) {
+            if (requestCode == REQUEST_CODE_HOME_ROLE && resultCode == Activity.RESULT_OK) {
+                configureShowWhenLocked()
+            }
+            notifyPermissionsUpdated()
+        }
+    }
+
+    private fun notifyPermissionsUpdated() {
+        heartbeatMethodChannel?.invokeMethod("onPermissionsUpdated", null)
     }
 
     private fun configureShowWhenLocked() {
@@ -105,8 +135,9 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, heartbeatChannel)
-            .setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, heartbeatChannelName)
+        heartbeatMethodChannel = channel
+        channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "startHeartbeat" -> {
                         requestNotificationPermissionIfNeeded()
@@ -170,6 +201,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun isDefaultLauncher(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                return roleManager.isRoleHeld(RoleManager.ROLE_HOME)
+            }
+        }
         val intent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
         }
@@ -180,22 +217,41 @@ class MainActivity : FlutterActivity() {
         return resolveInfo?.activityInfo?.packageName == packageName
     }
 
-    private fun openHomeSettings() {
-        try {
-            startActivity(
-                Intent(Settings.ACTION_HOME_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
+    private fun startSettingsForResult(intent: Intent, requestCode: Int = REQUEST_CODE_SETTINGS_RETURN): Boolean {
+        return try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, requestCode)
+            true
         } catch (_: Exception) {
             try {
-                startActivity(
-                    Intent(Settings.ACTION_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                )
+                startActivity(intent.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun openHomeSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !isDefaultLauncher()) {
+            try {
+                val roleManager = getSystemService(RoleManager::class.java)
+                if (roleManager != null &&
+                    roleManager.isRoleAvailable(RoleManager.ROLE_HOME) &&
+                    !roleManager.isRoleHeld(RoleManager.ROLE_HOME)
+                ) {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(
+                        roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME),
+                        REQUEST_CODE_HOME_ROLE
+                    )
+                    return
+                }
             } catch (_: Exception) {
             }
+        }
+        if (!startSettingsForResult(Intent(Settings.ACTION_HOME_SETTINGS))) {
+            startSettingsForResult(Intent(Settings.ACTION_SETTINGS))
         }
     }
 
@@ -208,17 +264,12 @@ class MainActivity : FlutterActivity() {
 
     private fun openOverlaySettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
+            startSettingsForResult(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
                 )
-            } catch (_: Exception) {
-            }
+            )
         }
     }
 
@@ -243,36 +294,22 @@ class MainActivity : FlutterActivity() {
     @SuppressLint("BatteryLife")
     private fun openBatteryOptimizationSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-                startActivity(intent)
-            } catch (_: Exception) {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            if (!startSettingsForResult(intent)) {
                 openBatteryAppDetailsSettings()
             }
         }
     }
 
     private fun openBatteryAppDetailsSettings() {
-        try {
-            startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:$packageName")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            )
-        } catch (_: Exception) {
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                )
-            } catch (_: Exception) {
-            }
+        val detailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName")
+        )
+        if (!startSettingsForResult(detailsIntent)) {
+            startSettingsForResult(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
     }
 

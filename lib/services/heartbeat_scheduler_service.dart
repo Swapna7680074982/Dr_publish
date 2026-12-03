@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 abstract class HeartbeatSchedulerService {
+  void setOnPermissionsUpdated(VoidCallback? callback);
   Future<bool> start();
   Future<bool> stop();
   Future<bool> isRunning();
@@ -24,6 +25,17 @@ class PlatformHeartbeatSchedulerService implements HeartbeatSchedulerService {
             channel ?? const MethodChannel('com.azista.dr_publish/heartbeat');
 
   final MethodChannel _channel;
+  VoidCallback? _onPermissionsUpdated;
+
+  @override
+  void setOnPermissionsUpdated(VoidCallback? callback) {
+    _onPermissionsUpdated = callback;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onPermissionsUpdated') {
+        _onPermissionsUpdated?.call();
+      }
+    });
+  }
 
   @override
   Future<bool> start() async {
@@ -164,6 +176,9 @@ class FakeHeartbeatSchedulerService implements HeartbeatSchedulerService {
   bool overlaysAllowed = true;
   bool dismissedSettings = true;
   Map<String, String> nativeStats = const {};
+
+  @override
+  void setOnPermissionsUpdated(VoidCallback? callback) {}
 
   @override
   Future<bool> start() async {

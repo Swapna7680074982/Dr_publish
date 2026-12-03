@@ -22,10 +22,31 @@ class NativeVideoViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE
 
 private class NativeVideoPlatformView(
     context: Context,
-    url: String,
+    private val url: String,
     private val loop: Boolean
 ) : PlatformView {
-    private val container = FrameLayout(context).apply {
+    private var wasHidden = false
+
+    private val container = object : FrameLayout(context) {
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            if (visibility != View.VISIBLE) {
+                wasHidden = true
+                if (videoView.isPlaying) {
+                    videoView.pause()
+                }
+            } else if (wasHidden) {
+                wasHidden = false
+                if (url.isNotEmpty() && !videoView.isPlaying) {
+                    post {
+                        if (!videoView.isPlaying) {
+                            videoView.setVideoURI(Uri.parse(url))
+                        }
+                    }
+                }
+            }
+        }
+    }.apply {
         setBackgroundColor(Color.BLACK)
         isClickable = false
         isFocusable = false
@@ -51,6 +72,15 @@ private class NativeVideoPlatformView(
             videoView.setOnPreparedListener { mp ->
                 mp.isLooping = loop
                 videoView.start()
+            }
+            videoView.setOnCompletionListener { mp ->
+                if (loop) {
+                    try {
+                        mp.seekTo(0)
+                    } catch (_: Exception) {
+                    }
+                    videoView.start()
+                }
             }
             videoView.setOnErrorListener { _, _, _ -> true }
         }
