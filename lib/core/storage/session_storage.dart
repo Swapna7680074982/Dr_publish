@@ -38,42 +38,26 @@ class SessionStorage implements KeyValueStorage {
 
   @override
   Future<Map<String, String>> loadAll() async {
-    try {
-      final result = await _channel
-          .invokeMapMethod<String, String>('getAll')
-          .timeout(const Duration(seconds: 2));
-      return result ?? const <String, String>{};
-    } catch (_) {
-      return const <String, String>{};
-    }
+    final result = await _channel.invokeMapMethod<String, String>('getAll');
+    return result ?? const <String, String>{};
   }
 
   @override
   Future<void> setString(String key, String value) async {
-    try {
-      await _channel.invokeMethod<bool>('setString', {
-        'key': key,
-        'value': value,
-      }).timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    await _channel.invokeMethod<bool>('setString', {
+      'key': key,
+      'value': value,
+    });
   }
 
   @override
   Future<void> remove(String key) async {
-    try {
-      await _channel
-          .invokeMethod<bool>('remove', {'key': key})
-          .timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    await _channel.invokeMethod<bool>('remove', {'key': key});
   }
 
   @override
   Future<void> clear() async {
-    try {
-      await _channel
-          .invokeMethod<bool>('clear')
-          .timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    await _channel.invokeMethod<bool>('clear');
   }
 }
 

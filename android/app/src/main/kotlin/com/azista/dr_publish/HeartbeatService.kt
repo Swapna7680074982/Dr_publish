@@ -92,7 +92,7 @@ class HeartbeatService : Service() {
                 if (HeartbeatHelper.isEnabled(this) && HeartbeatHelper.hasCredentials(this)) {
                     HeartbeatHelper.executeHeartbeatNow(this)
                 }
-            }, 60L, 60L, TimeUnit.SECONDS)
+            }, 0L, 60L, TimeUnit.SECONDS)
         }
     }
 
@@ -119,18 +119,14 @@ class HeartbeatService : Service() {
             .setOngoing(true)
             .build()
 
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        } catch (_: Exception) {
-            // Avoid crashing shared process if OS restricts background FGS start.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
         }
     }
 

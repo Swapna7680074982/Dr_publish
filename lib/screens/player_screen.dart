@@ -110,10 +110,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       playback: payload,
     );
     if (!mounted) return;
-    if (!widget.controller.isDevicePaired) {
-      _exitToHome();
-      return;
-    }
     _activePlaybackLogId = res.data?.playback?.data?.playbackLogId;
     _applyOrientationIfSpecified();
     _restartTickerIfNeeded();

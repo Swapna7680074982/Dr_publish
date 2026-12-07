@@ -49,10 +49,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (widget.controller.autoStartHeartbeat &&
           widget.controller.isAuthenticated &&
           widget.controller.deviceCode.isNotEmpty) {
-        await widget.controller.ensureHeartbeatRunning(
-          sendImmediately: widget.controller.lastHeartbeatAt == null &&
-              widget.controller.lastHeartbeatMessage.isEmpty,
-        );
+        await widget.controller.ensureHeartbeatRunning(sendImmediately: true);
       }
       _checkAutoOpenPlayer();
       if (mounted && !_autoNavigatedToPlayer) {
@@ -393,7 +390,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             indicatorSize: TabBarIndicatorSize.tab,
                             dividerColor: Colors.transparent,
                             indicator: BoxDecoration(
-                              color: AppColors.primaryDark,
+                              gradient: AppColors.buttonGradient,
                               borderRadius: BorderRadius.circular(10),
                             ),
                             labelColor: Colors.white,
@@ -504,7 +501,7 @@ class _AccountSummaryCard extends StatelessWidget {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                color: AppColors.primaryDark,
+                gradient: AppColors.buttonGradient,
                 borderRadius: BorderRadius.circular(13),
               ),
               child: Center(
@@ -758,48 +755,13 @@ class _SyncStatusCard extends StatelessWidget {
             ),
             if (statusMsg.isNotEmpty) ...[
               const SizedBox(height: 10),
-              if (hb == null)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.warning.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: AppColors.warning.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.info_outline_rounded,
-                        color: AppColors.warning,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          statusMsg.toLowerCase().contains('not linked')
-                              ? '$statusMsg. Link this device code to a screen in the CMS portal.'
-                              : statusMsg,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppColors.textPrimary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                Text(
-                  statusMsg,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.textSecondary,
-                  ),
+              Text(
+                statusMsg,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textSecondary,
                 ),
+              ),
             ],
           ],
         ),

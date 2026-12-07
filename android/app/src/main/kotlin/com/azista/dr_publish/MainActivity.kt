@@ -29,7 +29,6 @@ class MainActivity : FlutterActivity() {
     private val heartbeatChannelName = "com.azista.dr_publish/heartbeat"
     private val videoViewType = "com.azista.dr_publish/video_view"
     private var heartbeatMethodChannel: MethodChannel? = null
-    private var hasPausedOnce = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         configureShowWhenLocked()
@@ -43,17 +42,9 @@ class MainActivity : FlutterActivity() {
         notifyPermissionsUpdated()
     }
 
-    override fun onPause() {
-        hasPausedOnce = true
-        super.onPause()
-    }
-
     override fun onResume() {
         super.onResume()
-        if (hasPausedOnce) {
-            hasPausedOnce = false
-            notifyPermissionsUpdated()
-        }
+        notifyPermissionsUpdated()
     }
 
     @Deprecated("Deprecated in Java")
@@ -77,9 +68,7 @@ class MainActivity : FlutterActivity() {
             setTurnScreenOn(true)
             val keyguardManager =
                 getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-            if (keyguardManager?.isKeyguardLocked == true) {
-                keyguardManager.requestDismissKeyguard(this, null)
-            }
+            keyguardManager?.requestDismissKeyguard(this, null)
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(
