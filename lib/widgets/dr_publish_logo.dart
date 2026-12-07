@@ -42,13 +42,6 @@ class DrPublishLogo extends StatelessWidget {
           color: AppColors.primary.withValues(alpha: 0.25),
           width: 1.2,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.logoBottom.withValues(alpha: 0.28),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
       ),
       child: inner,
     );
@@ -110,24 +103,9 @@ class GradientActionButton extends StatelessWidget {
     final enabled = onPressed != null && !isLoading;
     return DecoratedBox(
       decoration: BoxDecoration(
-        gradient: enabled
-            ? AppColors.buttonGradient
-            : LinearGradient(
-                colors: [
-                  AppColors.surfaceElevated,
-                  AppColors.surfaceElevated.withValues(alpha: 0.8),
-                ],
-              ),
+        color: enabled ? AppColors.primaryDark : AppColors.surfaceElevated,
         borderRadius: BorderRadius.circular(14),
-        boxShadow: enabled
-            ? [
-                BoxShadow(
-                  color: AppColors.primaryDark.withValues(alpha: 0.35),
-                  blurRadius: 16,
-                  offset: const Offset(0, 6),
-                ),
-              ]
-            : null,
+        border: enabled ? null : Border.all(color: AppColors.cardBorder),
       ),
       child: Material(
         color: Colors.transparent,

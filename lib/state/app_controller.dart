@@ -108,35 +108,41 @@ class AppController extends ChangeNotifier {
 
   Future<void> initialize() async {
     if (_initialized) return;
-    final results = await Future.wait([
-      _storage.loadAll(),
-      _deviceInfoService.loadDeviceInfo(),
-    ]);
-    final data = results[0] as Map<String, String>;
-    _deviceInfo = results[1] as DeviceInfo?;
+    try {
+      final results = await Future.wait([
+        _storage.loadAll(),
+        _deviceInfoService.loadDeviceInfo(),
+      ]);
+      final data = results[0] as Map<String, String>;
+      _deviceInfo = results[1] as DeviceInfo?;
 
-    _accessToken = data[StorageKeys.accessToken] ?? '';
-    _accountId = data[StorageKeys.accountId] ?? '';
-    _username = data[StorageKeys.username] ?? '';
-    _deviceCode = data[StorageKeys.deviceCode] ?? '';
-    _deviceId = int.tryParse(data[StorageKeys.deviceId] ?? '');
-    _pairingStatus = data[StorageKeys.pairingStatus] ?? '';
-    _onboarded = data[StorageKeys.onboarded] == 'true';
+      _accessToken = data[StorageKeys.accessToken] ?? '';
+      _accountId = data[StorageKeys.accountId] ?? '';
+      _username = data[StorageKeys.username] ?? '';
+      _deviceCode = data[StorageKeys.deviceCode] ?? '';
+      _deviceId = int.tryParse(data[StorageKeys.deviceId] ?? '');
+      _pairingStatus = data[StorageKeys.pairingStatus] ?? '';
+      _onboarded = data[StorageKeys.onboarded] == 'true';
 
-    if (_deviceCode.isEmpty &&
-        _deviceInfo != null &&
-        _deviceInfo!.deviceCode.isNotEmpty) {
-      _deviceCode = _deviceInfo!.deviceCode;
-      await _storage.setString(StorageKeys.deviceCode, _deviceCode);
+      if (_deviceCode.isEmpty &&
+          _deviceInfo != null &&
+          _deviceInfo!.deviceCode.isNotEmpty) {
+        _deviceCode = _deviceInfo!.deviceCode;
+        await _storage.setString(StorageKeys.deviceCode, _deviceCode);
+      }
+
+      await refreshNativeHeartbeatStats()
+          .timeout(const Duration(seconds: 2), onTimeout: () {});
+      _restoreCachedHeartbeatData();
+    } catch (_) {
+      // Proceed cleanly even if platform channels fail on startup.
+    } finally {
+      _initialized = true;
+      notifyListeners();
     }
 
-    await refreshNativeHeartbeatStats();
-    _restoreCachedHeartbeatData();
-    _initialized = true;
-    notifyListeners();
-
     if (autoStartHeartbeat && isAuthenticated && _deviceCode.isNotEmpty) {
-      await ensureHeartbeatRunning(sendImmediately: false);
+      unawaited(ensureHeartbeatRunning(sendImmediately: false));
     }
   }
 
@@ -195,15 +201,22 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> refreshNativeHeartbeatStats() async {
-    _nativeHeartbeatStats = await _heartbeatScheduler.getLastNativeStats();
-    _batteryOptimizationIgnored =
-        await _heartbeatScheduler.isBatteryOptimizationIgnored();
-    _isDefaultLauncher = await _heartbeatScheduler.isDefaultLauncher();
-    _autoLaunchEnabled = await _heartbeatScheduler.isAutoLaunchEnabled();
-    _canDrawOverlays = await _heartbeatScheduler.canDrawOverlays();
-    _hasDismissedSettings = await _heartbeatScheduler.hasDismissedSettings();
-    _isHeartbeatActive =
-        _heartbeatTimer != null || await _heartbeatScheduler.isRunning();
+    final results = await Future.wait<dynamic>([
+      _heartbeatScheduler.getLastNativeStats(),
+      _heartbeatScheduler.isBatteryOptimizationIgnored(),
+      _heartbeatScheduler.isDefaultLauncher(),
+      _heartbeatScheduler.isAutoLaunchEnabled(),
+      _heartbeatScheduler.canDrawOverlays(),
+      _heartbeatScheduler.hasDismissedSettings(),
+      _heartbeatScheduler.isRunning(),
+    ]);
+    _nativeHeartbeatStats = results[0] as Map<String, String>;
+    _batteryOptimizationIgnored = results[1] as bool;
+    _isDefaultLauncher = results[2] as bool;
+    _autoLaunchEnabled = results[3] as bool;
+    _canDrawOverlays = results[4] as bool;
+    _hasDismissedSettings = results[5] as bool;
+    _isHeartbeatActive = _heartbeatTimer != null || (results[6] as bool);
     notifyListeners();
   }
 
@@ -314,10 +327,17 @@ class AppController extends ChangeNotifier {
       }
     } else if (!response.isSuccess) {
       final msg = response.message.toLowerCase();
-      if (msg.contains('not found') || msg.contains('unpaired')) {
-        _pairingStatus = '';
+      if (msg.contains('not found') ||
+          msg.contains('unpaired') ||
+          msg.contains('not linked')) {
         _heartbeatData = null;
-        await _storage.remove(StorageKeys.pairingStatus);
+        if (msg.contains('not linked') && _deviceId != null) {
+          _pairingStatus = 'pending';
+          await _storage.setString(StorageKeys.pairingStatus, 'pending');
+        } else {
+          _pairingStatus = '';
+          await _storage.remove(StorageKeys.pairingStatus);
+        }
       }
     }
 

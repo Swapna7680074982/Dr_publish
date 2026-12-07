@@ -47,16 +47,17 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   Future<void> _bootstrap() async {
-    await Future.wait([
-      widget.controller.initialize(),
-      Future<void>.delayed(widget.splashDelay),
-    ]);
-    if (!mounted) return;
-
-    if (widget.controller.isAuthenticated) {
-      await widget.controller.checkPairingAndSyncForLaunch();
-      if (!mounted) return;
+    try {
+      await Future.wait([
+        widget.controller
+            .initialize()
+            .timeout(const Duration(seconds: 3), onTimeout: () {}),
+        Future<void>.delayed(widget.splashDelay),
+      ]);
+    } catch (_) {
+      // Ensure splash screen never stalls on startup errors.
     }
+    if (!mounted) return;
 
     final Widget nextScreen;
     if (widget.controller.isAuthenticated) {
