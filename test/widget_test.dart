@@ -549,7 +549,12 @@ void main() {
         await controller.login(username: 'newuser', password: 'welcome');
         await controller.setLocalDeviceCode('SONE');
         await tester.pumpWidget(
-          MaterialApp(home: HomeScreen(controller: controller)),
+          MaterialApp(
+            home: HomeScreen(
+              controller: controller,
+              autoOpenPlayerOnPair: false,
+            ),
+          ),
         );
         await tester.pumpAndSettle();
         expect(find.text('Device Registration & Pairing'), findsOneWidget);

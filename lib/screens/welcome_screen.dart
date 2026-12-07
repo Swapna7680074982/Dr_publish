@@ -38,16 +38,7 @@ class WelcomeScreen extends StatelessWidget {
               !controller.isDefaultLauncher || Navigator.of(context).canPop(),
           child: Scaffold(
       body: Container(
-        decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0.6, -0.7),
-            radius: 1.25,
-            colors: [
-              Color(0xFF281A42),
-              AppColors.background,
-            ],
-          ),
-        ),
+        color: AppColors.background,
         child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {

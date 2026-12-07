@@ -26,9 +26,13 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+class _HomeScreenState extends State<HomeScreen>
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   late final TextEditingController _deviceCodeController;
+  late final TabController _tabController;
   bool _autoNavigatedToPlayer = false;
+  bool _syncInFlight = false;
+  DateTime? _lastAutoSyncAt;
 
   @override
   void initState() {
@@ -36,26 +40,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _deviceCodeController =
         TextEditingController(text: widget.controller.deviceCode);
+    _tabController = TabController(length: 3, vsync: this);
+    _tabController.addListener(_onTabChanged);
     widget.controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!widget.controller.isInitialized) {
         await widget.controller.initialize();
       }
       if (!mounted) return;
-      if (_deviceCodeController.text.isEmpty &&
-          widget.controller.deviceCode.isNotEmpty) {
-        _deviceCodeController.text = widget.controller.deviceCode;
-      }
-      if (widget.controller.autoStartHeartbeat &&
-          widget.controller.isAuthenticated &&
-          widget.controller.deviceCode.isNotEmpty) {
-        await widget.controller.ensureHeartbeatRunning(sendImmediately: true);
-      }
+      await _autoSyncDeviceScreen(force: true);
+      if (!mounted) return;
       _checkAutoOpenPlayer();
       if (mounted && !_autoNavigatedToPlayer) {
         await AutoLaunchSetupDialog.showIfNeeded(context, widget.controller);
       }
     });
+  }
+
+  void _onTabChanged() {
+    if (!_tabController.indexIsChanging && _tabController.index == 0) {
+      _autoSyncDeviceScreen();
+    }
+  }
+
+  Future<void> _autoSyncDeviceScreen({bool force = false}) async {
+    if (!mounted || _syncInFlight) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastAutoSyncAt != null &&
+        now.difference(_lastAutoSyncAt!) < const Duration(seconds: 3)) {
+      return;
+    }
+    _syncInFlight = true;
+    _lastAutoSyncAt = now;
+    try {
+      await widget.controller.refreshDeviceInfo();
+      if (!mounted) return;
+      if (_deviceCodeController.text.trim().isEmpty &&
+          widget.controller.deviceCode.isNotEmpty) {
+        _deviceCodeController.text = widget.controller.deviceCode;
+      }
+      if (widget.controller.isAuthenticated &&
+          widget.controller.deviceCode.isNotEmpty) {
+        if (widget.controller.autoStartHeartbeat) {
+          await widget.controller.ensureHeartbeatRunning(sendImmediately: false);
+        }
+        await widget.controller.sendHeartbeatNow(silent: true);
+      }
+    } finally {
+      _syncInFlight = false;
+    }
   }
 
   void _onControllerChanged() {
@@ -74,7 +108,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           MaterialPageRoute<void>(
             builder: (_) => PlayerScreen(controller: widget.controller),
           ),
-        );
+        ).then((_) {
+          if (mounted) {
+            _autoSyncDeviceScreen(force: true);
+          }
+        });
       });
     }
   }
@@ -82,13 +120,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
-      widget.controller.refreshNativeHeartbeatStats();
+      _autoSyncDeviceScreen();
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
     widget.controller.removeListener(_onControllerChanged);
     _deviceCodeController.dispose();
     super.dispose();
@@ -172,6 +212,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         builder: (_) => PlayerScreen(controller: widget.controller),
       ),
     );
+    if (mounted) {
+      await _autoSyncDeviceScreen(force: true);
+    }
   }
 
   Future<void> _confirmLogout() async {
@@ -259,9 +302,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               );
             }
           },
-          child: DefaultTabController(
-            length: 3,
-            child: Scaffold(
+          child: Scaffold(
             appBar: AppBar(
               titleSpacing: 16,
               title: const Row(
@@ -387,10 +428,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                           padding: const EdgeInsets.all(4),
                           child: TabBar(
+                            controller: _tabController,
                             indicatorSize: TabBarIndicatorSize.tab,
                             dividerColor: Colors.transparent,
                             indicator: BoxDecoration(
-                              gradient: AppColors.buttonGradient,
+                              color: AppColors.primaryDark,
                               borderRadius: BorderRadius.circular(10),
                             ),
                             labelColor: Colors.white,
@@ -409,6 +451,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                       Expanded(
                         child: TabBarView(
+                          controller: _tabController,
                           children: [
                             // Tab 1: Device & Heartbeat
                             RefreshIndicator(
@@ -477,7 +520,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
           ),
-        ),
         );
       },
     );
@@ -501,7 +543,7 @@ class _AccountSummaryCard extends StatelessWidget {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                gradient: AppColors.buttonGradient,
+                color: AppColors.primaryDark,
                 borderRadius: BorderRadius.circular(13),
               ),
               child: Center(

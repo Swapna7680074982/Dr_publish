@@ -408,7 +408,7 @@ class AppController extends ChangeNotifier {
       }
 
       if (autoStartHeartbeat) {
-        await ensureHeartbeatRunning(sendImmediately: false);
+        await ensureHeartbeatRunning(sendImmediately: true);
       }
     } else {
       _lastError = response.message.isNotEmpty

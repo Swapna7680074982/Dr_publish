@@ -491,12 +491,7 @@ class _StandbyStage extends StatelessWidget {
     );
 
     return Container(
-      decoration: const BoxDecoration(
-        gradient: RadialGradient(
-          colors: [Color(0xFF23183A), Color(0xFF0E0E13)],
-          radius: 1.1,
-        ),
-      ),
+      color: const Color(0xFF0E0E13),
       child: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) => RefreshIndicator(

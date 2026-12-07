@@ -8,6 +8,8 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +17,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
@@ -29,6 +32,14 @@ class MainActivity : FlutterActivity() {
     private val heartbeatChannelName = "com.azista.dr_publish/heartbeat"
     private val videoViewType = "com.azista.dr_publish/video_view"
     private var heartbeatMethodChannel: MethodChannel? = null
+    private var hasPausedOnce = false
+
+    override fun getRenderMode(): RenderMode = RenderMode.texture
+
+    override fun onFlutterUiDisplayed() {
+        super.onFlutterUiDisplayed()
+        window.setBackgroundDrawable(ColorDrawable(Color.parseColor("#121218")))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         configureShowWhenLocked()
@@ -39,12 +50,21 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         configureShowWhenLocked()
+        window?.decorView?.requestLayout()
         notifyPermissionsUpdated()
+    }
+
+    override fun onPause() {
+        hasPausedOnce = true
+        super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        notifyPermissionsUpdated()
+        if (hasPausedOnce) {
+            hasPausedOnce = false
+            notifyPermissionsUpdated()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -68,7 +88,9 @@ class MainActivity : FlutterActivity() {
             setTurnScreenOn(true)
             val keyguardManager =
                 getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-            keyguardManager?.requestDismissKeyguard(this, null)
+            if (keyguardManager?.isKeyguardLocked == true) {
+                keyguardManager.requestDismissKeyguard(this, null)
+            }
         } else {
             @Suppress("DEPRECATION")
             window.addFlags(

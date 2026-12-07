@@ -4,9 +4,14 @@ import '../core/theme/app_theme.dart';
 import '../state/app_controller.dart';
 
 class AutoLaunchSetupDialog extends StatefulWidget {
-  const AutoLaunchSetupDialog({super.key, required this.controller});
+  const AutoLaunchSetupDialog({
+    super.key,
+    required this.controller,
+    this.autoCloseOnComplete = false,
+  });
 
   final AppController controller;
+  final bool autoCloseOnComplete;
 
   static Future<void> showIfNeeded(
     BuildContext context,
@@ -21,7 +26,10 @@ class AutoLaunchSetupDialog extends StatefulWidget {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AutoLaunchSetupDialog(controller: controller),
+      builder: (_) => AutoLaunchSetupDialog(
+        controller: controller,
+        autoCloseOnComplete: true,
+      ),
     );
   }
 
@@ -33,7 +41,10 @@ class AutoLaunchSetupDialog extends StatefulWidget {
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (_) => AutoLaunchSetupDialog(controller: controller),
+      builder: (_) => AutoLaunchSetupDialog(
+        controller: controller,
+        autoCloseOnComplete: false,
+      ),
     );
   }
 
@@ -43,6 +54,8 @@ class AutoLaunchSetupDialog extends StatefulWidget {
 
 class _AutoLaunchSetupDialogState extends State<AutoLaunchSetupDialog>
     with WidgetsBindingObserver {
+  bool _autoClosing = false;
+
   @override
   void initState() {
     super.initState();
@@ -69,6 +82,14 @@ class _AutoLaunchSetupDialogState extends State<AutoLaunchSetupDialog>
       builder: (context, _) {
         final ctrl = widget.controller;
         final allGranted = !ctrl.needsAutoLaunchSetup;
+        if (widget.autoCloseOnComplete && allGranted && !_autoClosing) {
+          _autoClosing = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            }
+          });
+        }
 
         return AlertDialog(
           backgroundColor: AppColors.surface,
