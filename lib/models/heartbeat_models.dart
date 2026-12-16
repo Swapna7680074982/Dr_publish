@@ -93,6 +93,7 @@ class HeartbeatCreativeItem {
     required this.url,
     required this.duration,
     required this.loopCount,
+    this.loopLabel = '',
   });
 
   final int? creativeId;
@@ -105,6 +106,7 @@ class HeartbeatCreativeItem {
   final String url;
   final int duration;
   final int loopCount;
+  final String loopLabel;
 
   bool get isImage {
     final normalized = type.toLowerCase().trim();
@@ -123,9 +125,30 @@ class HeartbeatCreativeItem {
 
   bool get canReportPlayback => creativeId != null && schedulerId != null;
 
+  bool get playsInLoop {
+    final normalized = loopLabel.toLowerCase().trim();
+    if (normalized.contains('loop')) return true;
+    return loopCount <= 0;
+  }
+
+  String get displayLoop {
+    final trimmed = loopLabel.trim();
+    if (trimmed.isNotEmpty && int.tryParse(trimmed) == null) {
+      return trimmed;
+    }
+    if (loopCount <= 0) {
+      return 'Plays in Loop';
+    }
+    return 'Loops: $loopCount';
+  }
+
   String get displayName => name.trim();
 
   factory HeartbeatCreativeItem.fromJson(Map<String, dynamic> json) {
+    final rawLoop = json['loop_count'];
+    final loopLabel = rawLoop == null ? '' : rawLoop.toString().trim();
+    final parsedLoop = JsonParse.asInt(rawLoop) ?? 0;
+
     return HeartbeatCreativeItem(
       creativeId: JsonParse.asInt(json['creative_id']),
       schedulerId: JsonParse.asInt(json['scheduler_id']),
@@ -136,7 +159,8 @@ class HeartbeatCreativeItem {
       name: JsonParse.asString(json['name']),
       url: JsonParse.asString(json['url']).trim(),
       duration: JsonParse.asInt(json['duration']) ?? 0,
-      loopCount: JsonParse.asInt(json['loop_count']) ?? 0,
+      loopCount: parsedLoop < 0 ? 0 : parsedLoop,
+      loopLabel: loopLabel,
     );
   }
 }

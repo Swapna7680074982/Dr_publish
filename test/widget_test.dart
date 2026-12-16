@@ -204,6 +204,39 @@ void main() {
         ApiConstants.heartbeatUrl,
       );
     });
+
+    test('HeartbeatCreativeItem parses duration and Plays in Loop or numeric loop_count', () {
+      final playsInLoopItem = HeartbeatCreativeItem.fromJson({
+        'creative_id': 25,
+        'scheduler_id': 26,
+        'play_mode': 'rotation',
+        'overwrite': 1,
+        'type': 'videos',
+        'name': '857431_20261215164134.mp4',
+        'url': 'https://wellvgo.com/drpublish/uploads/videos/857431_20261215164134.mp4',
+        'duration': 29,
+        'loop_count': 'Plays in Loop',
+      });
+      expect(playsInLoopItem.duration, 29);
+      expect(playsInLoopItem.loopCount, 0);
+      expect(playsInLoopItem.playsInLoop, isTrue);
+      expect(playsInLoopItem.displayLoop, 'Plays in Loop');
+
+      final fixedLoopItem = HeartbeatCreativeItem.fromJson({
+        'creative_id': 26,
+        'scheduler_id': 27,
+        'play_mode': 'rotation',
+        'type': 'videos',
+        'name': 'promo.mp4',
+        'url': 'https://wellvgo.com/drpublish/uploads/videos/promo.mp4',
+        'duration': 15,
+        'loop_count': 3,
+      });
+      expect(fixedLoopItem.duration, 15);
+      expect(fixedLoopItem.loopCount, 3);
+      expect(fixedLoopItem.playsInLoop, isFalse);
+      expect(fixedLoopItem.displayLoop, 'Loops: 3');
+    });
   });
 
   group('AppController & UI Flows', () {
@@ -644,6 +677,110 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('Device Registration & Pairing'), findsOneWidget);
+
+      controller.dispose();
+    });
+
+    testWidgets('PlayerScreen repeats creative for loop_count before rotating after duration',
+        (tester) async {
+      final storage = InMemoryStorage();
+      await storage.setString(StorageKeys.accessToken, 'tok_loop');
+      await storage.setString(StorageKeys.deviceCode, 'SONE');
+      await storage.setString(StorageKeys.pairingStatus, 'paired');
+
+      final transport = FakeHttpTransport()
+        ..handler = (_, _, _) => HttpTransportResponse(
+              statusCode: 200,
+              body: jsonEncode({
+                'status': true,
+                'message': 'Player heartbeat successful',
+                'data': {
+                  'device': {
+                    'device_code': 'SONE',
+                    'screen_id': 9,
+                    'paired_status': 'paired',
+                    'device_status': 'online',
+                    'last_seen': '2026-12-16 09:00:00',
+                  },
+                  'player_sync': {
+                    'device_code': 'SONE',
+                    'screen_id': 9,
+                    'screen_name': 'Reception A',
+                    'screen_status': 'on',
+                    'orientation': 'portrait',
+                    'mode': 'scheduled',
+                    'content': [
+                      {
+                        'creative_id': 25,
+                        'scheduler_id': 26,
+                        'play_mode': 'rotation',
+                        'type': 'videos',
+                        'name': 'first.mp4',
+                        'url': 'https://example.com/first.mp4',
+                        'duration': 2,
+                        'loop_count': 2,
+                      },
+                      {
+                        'creative_id': 26,
+                        'scheduler_id': 27,
+                        'play_mode': 'rotation',
+                        'type': 'videos',
+                        'name': 'second.mp4',
+                        'url': 'https://example.com/second.mp4',
+                        'duration': 2,
+                        'loop_count': 'Plays in Loop',
+                      },
+                    ],
+                  },
+                },
+              }),
+            );
+
+      final controller = AppController(
+        apiService: DrPublishApiService(transport: transport),
+        storage: storage,
+        deviceInfoService: FakeDeviceInfoService(
+          const DeviceInfo(
+            deviceCode: 'SONE',
+            hardwareId: 'hw-1',
+            manufacturer: 'Azista',
+            brand: 'azista',
+            model: 'SignageBox',
+            device: 'box',
+            osName: 'Android',
+            osVersion: '13',
+            sdkLabel: 'API 33',
+            packageName: 'com.azista.dr_publish',
+            appName: 'dr_publish',
+            appVersion: '1.0.0',
+            buildNumber: '1',
+          ),
+        ),
+        heartbeatScheduler: FakeHeartbeatSchedulerService(),
+        autoStartHeartbeat: false,
+      );
+      await controller.initialize();
+
+      await tester.pumpWidget(
+        MaterialApp(home: PlayerScreen(controller: controller)),
+      );
+      await tester.pumpAndSettle();
+
+      // Starts on first.mp4 (Loop 1/2)
+      expect(find.text('first.mp4'), findsOneWidget);
+      expect(find.textContaining('Loop 1/2'), findsOneWidget);
+
+      // After first 2s duration -> repeats first.mp4 (Loop 2/2)
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(find.text('first.mp4'), findsOneWidget);
+      expect(find.textContaining('Loop 2/2'), findsOneWidget);
+
+      // After second 2s duration -> rotates to second.mp4 (Plays in Loop)
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(find.text('second.mp4'), findsOneWidget);
+      expect(find.textContaining('Plays in Loop'), findsOneWidget);
 
       controller.dispose();
     });

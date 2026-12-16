@@ -1006,7 +1006,7 @@ class _PlayerSyncSection extends StatelessWidget {
                                       if (item.playMode.isNotEmpty)
                                         item.playMode,
                                       if (item.duration > 0) '${item.duration}s',
-                                      'Loops: ${item.loopCount}',
+                                      item.displayLoop,
                                     ].join(' • '),
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,

@@ -40,6 +40,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   Timer? _hudHideTimer;
 
   int _currentIndex = 0;
+  int _currentLoop = 1;
   int _elapsedSeconds = 0;
   int? _activePlaybackLogId;
   bool _paused = false;
@@ -70,7 +71,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final sync = widget.controller.heartbeatData?.playerSync;
     final sig = sync == null
         ? ''
-        : '${sync.screenStatus}|${sync.orientation}|${sync.content.map((c) => '${c.creativeId}:${c.url}:${c.duration}').join(',')}';
+        : '${sync.screenStatus}|${sync.orientation}|${sync.content.map((c) => '${c.creativeId}:${c.url}:${c.duration}:${c.loopCount}:${c.loopLabel}').join(',')}';
     if (sig != _lastSyncSignature) {
       _lastSyncSignature = sig;
       _applyOrientationIfSpecified();
@@ -168,6 +169,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
 
+    if (_currentIndex >= sync.content.length) {
+      _currentIndex = 0;
+    }
+    _currentLoop = 1;
     _elapsedSeconds = 0;
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || _paused) return;
@@ -182,16 +187,22 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (item.duration > 0 && _elapsedSeconds >= item.duration) {
         final completedSeconds = _elapsedSeconds;
         _reportPlaybackEvent(item, 'completed', playedSeconds: completedSeconds);
-        if (totalItems > 1) {
+
+        final shouldRepeatSameItem = totalItems == 1 ||
+            (!item.playsInLoop && _currentLoop < item.loopCount);
+        if (shouldRepeatSameItem) {
           setState(() {
-            _currentIndex = (_currentIndex + 1) % totalItems;
+            _currentLoop++;
             _elapsedSeconds = 0;
           });
         } else {
           setState(() {
+            _currentIndex = (_currentIndex + 1) % totalItems;
+            _currentLoop = 1;
             _elapsedSeconds = 0;
           });
         }
+
         final next = _currentCreative;
         if (next != null) {
           _reportPlaybackEvent(next, 'started');
@@ -317,9 +328,11 @@ class _PlayerScreenState extends State<PlayerScreen>
                       else
                         _CreativeStage(
                           item: item,
+                          contentIndex: _currentIndex,
                           fitMode: _fitMode,
-                          loopSingle: sync.content.length == 1 ||
-                              item.loopCount == 0,
+                          loopSingle: item.playsInLoop ||
+                              sync.content.length == 1 ||
+                              item.loopCount > 1,
                           onRefresh: _syncAndPlay,
                         ),
                       if (!_showHud)
@@ -356,6 +369,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                           controller: widget.controller,
                           creative: item,
                           elapsedSeconds: _elapsedSeconds,
+                          currentLoop: _currentLoop,
+                          totalItems: sync?.content.length ?? 0,
                           paused: _paused,
                           fitMode: _fitMode,
                           onBack: _exitToHome,
@@ -383,8 +398,13 @@ class _PlayerScreenState extends State<PlayerScreen>
                               setState(() {
                                 _currentIndex =
                                     (_currentIndex + 1) % items.length;
+                                _currentLoop = 1;
                                 _elapsedSeconds = 0;
                               });
+                              final next = _currentCreative;
+                              if (next != null) {
+                                _reportPlaybackEvent(next, 'started');
+                              }
                             }
                           },
                         ),
@@ -551,12 +571,14 @@ class _StandbyStage extends StatelessWidget {
 class _CreativeStage extends StatelessWidget {
   const _CreativeStage({
     required this.item,
+    required this.contentIndex,
     required this.fitMode,
     required this.loopSingle,
     required this.onRefresh,
   });
 
   final HeartbeatCreativeItem item;
+  final int contentIndex;
   final PlayerFitMode fitMode;
   final bool loopSingle;
   final Future<void> Function() onRefresh;
@@ -568,7 +590,7 @@ class _CreativeStage extends StatelessWidget {
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
       return SizedBox.expand(
-        key: ValueKey('video_${item.creativeId}_${item.url}'),
+        key: ValueKey('video_${contentIndex}_${item.creativeId}_${item.url}'),
         child: IgnorePointer(
           child: AndroidView(
             viewType: 'com.azista.dr_publish/video_view',
@@ -586,7 +608,9 @@ class _CreativeStage extends StatelessWidget {
       return AnimatedSwitcher(
         duration: const Duration(milliseconds: 450),
         child: SizedBox.expand(
-          key: ValueKey('img_${item.creativeId}_${item.url}_${fitMode.name}'),
+          key: ValueKey(
+            'img_${contentIndex}_${item.creativeId}_${item.url}_${fitMode.name}',
+          ),
           child: Image.network(
             item.url,
             fit: fitMode.boxFit,
@@ -660,6 +684,8 @@ class _PlayerHudOverlay extends StatelessWidget {
     required this.controller,
     required this.creative,
     required this.elapsedSeconds,
+    required this.currentLoop,
+    required this.totalItems,
     required this.paused,
     required this.fitMode,
     required this.onBack,
@@ -673,6 +699,8 @@ class _PlayerHudOverlay extends StatelessWidget {
   final AppController controller;
   final HeartbeatCreativeItem? creative;
   final int elapsedSeconds;
+  final int currentLoop;
+  final int totalItems;
   final bool paused;
   final PlayerFitMode fitMode;
   final VoidCallback onBack;
@@ -819,6 +847,10 @@ class _PlayerHudOverlay extends StatelessWidget {
                                   [
                                     if (creative!.playMode.isNotEmpty)
                                       creative!.playMode,
+                                    if (totalItems > 1 && !creative!.playsInLoop)
+                                      'Loop $currentLoop/${creative!.loopCount}'
+                                    else
+                                      creative!.displayLoop,
                                     total > 0
                                         ? '${elapsedSeconds}s / ${total}s'
                                         : '${elapsedSeconds}s',
