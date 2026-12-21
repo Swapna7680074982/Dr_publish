@@ -6,6 +6,7 @@ class ApiConstants {
   static const String loginUrl = '$baseUrl/auth/login';
   static const String registerDeviceUrl = '$baseUrl/device/register';
   static const String heartbeatUrl = '$baseUrl/player/heartbeat';
+  static const String playbackLogsUrl = '$baseUrl/get_playback_logs';
   // Will be replaced or unused while unified Heartbeat API is active
   // static const String defaultPlayerContentUrl = '$baseUrl/player/content';
   // static const String playbackLogUrl = '$baseUrl/player/playback-log';

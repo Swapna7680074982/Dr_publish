@@ -10,6 +10,7 @@ import '../models/auth_models.dart';
 import '../models/device_info.dart';
 import '../models/device_models.dart';
 import '../models/heartbeat_models.dart';
+import '../models/playback_log_models.dart';
 import '../services/device_info_service.dart';
 import '../services/dr_publish_api_service.dart';
 import '../services/heartbeat_scheduler_service.dart';
@@ -64,6 +65,24 @@ class AppController extends ChangeNotifier {
   bool _hasDismissedSettings = false;
   Map<String, String> _nativeHeartbeatStats = const {};
 
+  PlaybackLogsResponseData? _playbackLogsData;
+  List<PlaybackLogRecord> _playbackLogItems = [];
+  bool _isLoadingPlaybackLogs = false;
+  bool _isLoadingMorePlaybackLogs = false;
+  int _playbackLogsRequestId = 0;
+  String _playbackLogsMessage = '';
+  String? _playbackLogsError;
+  DateTime? _lastPlaybackLogsFetchedAt;
+  DateTime? _selectedPlaybackLogDate;
+
+  static DateTime _dateOnly(DateTime date) =>
+      DateTime(date.year, date.month, date.day);
+
+  static String formatDateKey(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
   final List<ApiLogEntry> _apiLogs = [];
 
   bool get isInitialized => _initialized;
@@ -103,6 +122,30 @@ class AppController extends ChangeNotifier {
   bool get needsAutoLaunchSetup =>
       !_isDefaultLauncher || !_canDrawOverlays || !_batteryOptimizationIgnored;
   Map<String, String> get nativeHeartbeatStats => _nativeHeartbeatStats;
+
+  PlaybackLogsResponseData? get playbackLogsData => _playbackLogsData;
+  PlaybackLogsPagination? get playbackLogsPagination =>
+      _playbackLogsData?.pagination;
+  List<PlaybackLogRecord> get playbackLogs =>
+      List.unmodifiable(_playbackLogItems);
+  DateTime? get selectedPlaybackLogDate => _selectedPlaybackLogDate;
+  String? get selectedPlaybackLogDateKey => _selectedPlaybackLogDate == null
+      ? null
+      : formatDateKey(_selectedPlaybackLogDate!);
+  bool get hasPlaybackLogDateFilter => _selectedPlaybackLogDate != null;
+  bool get hasMorePlaybackLogs {
+    if (_selectedPlaybackLogDate != null) return false;
+    final pagination = _playbackLogsData?.pagination;
+    if (pagination == null) return false;
+    return pagination.hasMore && !pagination.isLastPage;
+  }
+
+  int get totalPlaybackLogs => _playbackLogsData?.totalLogs ?? 0;
+  bool get isLoadingPlaybackLogs => _isLoadingPlaybackLogs;
+  bool get isLoadingMorePlaybackLogs => _isLoadingMorePlaybackLogs;
+  String get playbackLogsMessage => _playbackLogsMessage;
+  String? get playbackLogsError => _playbackLogsError;
+  DateTime? get lastPlaybackLogsFetchedAt => _lastPlaybackLogsFetchedAt;
 
   List<ApiLogEntry> get apiLogs => List.unmodifiable(_apiLogs);
 
@@ -434,9 +477,210 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<ApiResponse<PlaybackLogsResponseData>> setPlaybackLogDate(
+    DateTime? date,
+  ) async {
+    final normalized = date == null ? null : _dateOnly(date);
+    if (_selectedPlaybackLogDate == normalized && _playbackLogsData != null) {
+      return ApiResponse<PlaybackLogsResponseData>(
+        status: true,
+        message: _playbackLogsMessage,
+        data: _playbackLogsData,
+      );
+    }
+    _selectedPlaybackLogDate = normalized;
+    _playbackLogItems = [];
+    _playbackLogsData = null;
+    _playbackLogsError = null;
+    _isLoadingMorePlaybackLogs = false;
+    notifyListeners();
+    return fetchPlaybackLogs(force: true);
+  }
+
   void clearLogs() {
     _apiLogs.clear();
     notifyListeners();
+  }
+
+  Future<ApiResponse<PlaybackLogsResponseData>> fetchPlaybackLogs({
+    bool force = false,
+  }) async {
+    if (!isAuthenticated || _deviceCode.isEmpty) {
+      const response = ApiResponse<PlaybackLogsResponseData>(
+        status: false,
+        message: 'Sign in and set a device code to fetch playback logs',
+      );
+      _playbackLogsError = response.message;
+      _playbackLogsMessage = response.message;
+      notifyListeners();
+      return response;
+    }
+
+    if (_isLoadingPlaybackLogs && !force) {
+      return ApiResponse<PlaybackLogsResponseData>(
+        status: _playbackLogsData != null,
+        message: _playbackLogsMessage,
+        data: _playbackLogsData,
+      );
+    }
+
+    final requestId = ++_playbackLogsRequestId;
+    _isLoadingPlaybackLogs = true;
+    _isLoadingMorePlaybackLogs = false;
+    _playbackLogsError = null;
+    notifyListeners();
+
+    final dateKey = selectedPlaybackLogDateKey;
+    final response = await _api.getPlaybackLogs(
+      accessToken: _accessToken,
+      deviceCode: _deviceCode,
+      date: dateKey,
+      page: dateKey == null ? 1 : null,
+    );
+
+    if (requestId != _playbackLogsRequestId) {
+      return response;
+    }
+
+    _playbackLogsMessage = response.message;
+    if (response.isSuccess && response.data != null) {
+      var latestData = response.data!;
+      final collected = List<PlaybackLogRecord>.from(latestData.logs);
+      final seenIds = collected
+          .map((e) => e.playbackLogId)
+          .whereType<int>()
+          .toSet();
+
+      _playbackLogsData = latestData;
+      _playbackLogItems = List<PlaybackLogRecord>.from(collected);
+      _playbackLogsError = null;
+      _lastPlaybackLogsFetchedAt = DateTime.now();
+
+      // When a date filter is active, automatically fetch all remaining pages
+      // so the full day's logs are shown without manual pagination.
+      if (dateKey != null) {
+        var safetyCount = 0;
+        const maxAutoPages = 50;
+        while (safetyCount < maxAutoPages) {
+          final pagination = latestData.pagination;
+          if (pagination == null ||
+              !pagination.hasMore ||
+              pagination.isLastPage) {
+            break;
+          }
+          final nextPage = pagination.nextPage ?? (pagination.currentPage + 1);
+          if (nextPage <= pagination.currentPage) {
+            break;
+          }
+
+          notifyListeners();
+          final nextRes = await _api.getPlaybackLogs(
+            accessToken: _accessToken,
+            deviceCode: _deviceCode,
+            date: dateKey,
+            page: nextPage,
+          );
+          if (requestId != _playbackLogsRequestId) {
+            return nextRes;
+          }
+          if (!nextRes.isSuccess || nextRes.data == null) {
+            _playbackLogsError = nextRes.message.isNotEmpty
+                ? nextRes.message
+                : 'Failed to load all playback logs for $dateKey';
+            break;
+          }
+
+          latestData = nextRes.data!;
+          if (latestData.logs.isEmpty) {
+            break;
+          }
+          var addedAny = false;
+          for (final item in latestData.logs) {
+            final id = item.playbackLogId;
+            if (id == null || seenIds.add(id)) {
+              collected.add(item);
+              addedAny = true;
+            }
+          }
+          _playbackLogsData = latestData;
+          _playbackLogItems = List<PlaybackLogRecord>.from(collected);
+          _lastPlaybackLogsFetchedAt = DateTime.now();
+          if (!addedAny) {
+            break;
+          }
+          safetyCount++;
+        }
+      }
+    } else {
+      _playbackLogsError = response.message.isNotEmpty
+          ? response.message
+          : 'Failed to load playback logs';
+    }
+
+    _isLoadingPlaybackLogs = false;
+    notifyListeners();
+    return response;
+  }
+
+  Future<ApiResponse<PlaybackLogsResponseData>> loadMorePlaybackLogs() async {
+    if (!isAuthenticated ||
+        _deviceCode.isEmpty ||
+        _selectedPlaybackLogDate != null ||
+        !hasMorePlaybackLogs ||
+        _isLoadingPlaybackLogs ||
+        _isLoadingMorePlaybackLogs) {
+      return ApiResponse<PlaybackLogsResponseData>(
+        status: _playbackLogsData != null,
+        message: _playbackLogsMessage,
+        data: _playbackLogsData,
+      );
+    }
+
+    final pagination = _playbackLogsData?.pagination;
+    final nextPage =
+        pagination?.nextPage ?? ((pagination?.currentPage ?? 1) + 1);
+    final requestId = ++_playbackLogsRequestId;
+
+    _isLoadingMorePlaybackLogs = true;
+    _playbackLogsError = null;
+    notifyListeners();
+
+    final response = await _api.getPlaybackLogs(
+      accessToken: _accessToken,
+      deviceCode: _deviceCode,
+      page: nextPage,
+    );
+
+    if (requestId != _playbackLogsRequestId) {
+      return response;
+    }
+
+    _playbackLogsMessage = response.message;
+    if (response.isSuccess && response.data != null) {
+      final existingIds = _playbackLogItems
+          .map((e) => e.playbackLogId)
+          .whereType<int>()
+          .toSet();
+      final appended = <PlaybackLogRecord>[
+        ..._playbackLogItems,
+        for (final item in response.data!.logs)
+          if (item.playbackLogId == null ||
+              !existingIds.contains(item.playbackLogId))
+            item,
+      ];
+      _playbackLogItems = appended;
+      _playbackLogsData = response.data;
+      _playbackLogsError = null;
+      _lastPlaybackLogsFetchedAt = DateTime.now();
+    } else {
+      _playbackLogsError = response.message.isNotEmpty
+          ? response.message
+          : 'Failed to load more playback logs';
+    }
+
+    _isLoadingMorePlaybackLogs = false;
+    notifyListeners();
+    return response;
   }
 
   Future<void> logout() async {
@@ -455,6 +699,15 @@ class AppController extends ChangeNotifier {
     _lastHeartbeatMessage = '';
     _lastHeartbeatAt = null;
     _nativeHeartbeatStats = const {};
+    _playbackLogsRequestId++;
+    _playbackLogsData = null;
+    _playbackLogItems = [];
+    _isLoadingPlaybackLogs = false;
+    _isLoadingMorePlaybackLogs = false;
+    _playbackLogsMessage = '';
+    _playbackLogsError = null;
+    _lastPlaybackLogsFetchedAt = null;
+    _selectedPlaybackLogDate = null;
     _lastError = null;
     _apiLogs.clear();
 

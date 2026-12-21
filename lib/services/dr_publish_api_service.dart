@@ -10,6 +10,7 @@ import '../models/api_response.dart';
 import '../models/auth_models.dart';
 import '../models/device_models.dart';
 import '../models/heartbeat_models.dart';
+import '../models/playback_log_models.dart';
 
 class HttpTransportResponse {
   const HttpTransportResponse({
@@ -115,6 +116,24 @@ class DrPublishApiService {
         playback: playback,
       ).toJson(),
       parser: HeartbeatResponseData.tryFromDynamic,
+    );
+  }
+
+  Future<ApiResponse<PlaybackLogsResponseData>> getPlaybackLogs({
+    required String accessToken,
+    required String deviceCode,
+    String? date,
+    int? page,
+  }) async {
+    return _post<PlaybackLogsResponseData>(
+      url: ApiConstants.playbackLogsUrl,
+      accessToken: accessToken,
+      body: PlaybackLogsRequest(
+        deviceCode: deviceCode,
+        date: date,
+        page: page,
+      ).toJson(),
+      parser: PlaybackLogsResponseData.tryFromDynamic,
     );
   }
 

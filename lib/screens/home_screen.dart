@@ -6,6 +6,7 @@ import '../core/theme/app_theme.dart';
 import '../core/utils/responsive.dart';
 import '../models/api_response.dart';
 import '../models/heartbeat_models.dart';
+import '../models/playback_log_models.dart';
 import '../state/app_controller.dart';
 import '../widgets/auto_launch_setup_dialog.dart';
 import '../widgets/dr_publish_logo.dart';
@@ -50,6 +51,12 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted) return;
       await _autoSyncDeviceScreen(force: true);
       if (!mounted) return;
+      if (widget.controller.isAuthenticated &&
+          widget.controller.deviceCode.isNotEmpty &&
+          MediaQuery.of(context).size.width >= 900) {
+        await widget.controller.fetchPlaybackLogs();
+      }
+      if (!mounted) return;
       _checkAutoOpenPlayer();
       if (mounted && !_autoNavigatedToPlayer) {
         await AutoLaunchSetupDialog.showIfNeeded(context, widget.controller);
@@ -58,8 +65,11 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _onTabChanged() {
-    if (!_tabController.indexIsChanging && _tabController.index == 0) {
+    if (_tabController.indexIsChanging) return;
+    if (_tabController.index == 0) {
       _autoSyncDeviceScreen();
+    } else if (_tabController.index == 2) {
+      widget.controller.fetchPlaybackLogs();
     }
   }
 
@@ -192,6 +202,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
     if (widget.controller.deviceCode.isNotEmpty) {
       await _sendHeartbeatNow();
+      await widget.controller.fetchPlaybackLogs();
     } else {
       _showSnack('Device info refreshed.');
     }
@@ -290,7 +301,9 @@ class _HomeScreenState extends State<HomeScreen>
         );
 
         final logSection = _ApiLogSection(
-          nativeStats: ctrl.nativeHeartbeatStats,
+          controller: ctrl,
+          onRefreshLogs: () => ctrl.fetchPlaybackLogs(force: true),
+          onLoadMoreLogs: ctrl.loadMorePlaybackLogs,
         );
 
         return PopScope(
@@ -1076,10 +1089,14 @@ class _MetricChip extends StatelessWidget {
 
 class _ApiLogSection extends StatelessWidget {
   const _ApiLogSection({
-    required this.nativeStats,
+    required this.controller,
+    required this.onRefreshLogs,
+    required this.onLoadMoreLogs,
   });
 
-  final Map<String, String> nativeStats;
+  final AppController controller;
+  final Future<void> Function() onRefreshLogs;
+  final Future<void> Function() onLoadMoreLogs;
 
   _ParsedApiSummary? _parseSummary(String raw) {
     if (raw.trim().isEmpty) return null;
@@ -1102,8 +1119,39 @@ class _ApiLogSection extends StatelessWidget {
         .trim();
   }
 
+  Color _playbackStatusColor(String status) {
+    switch (status.toLowerCase().trim()) {
+      case 'completed':
+        return AppColors.success;
+      case 'failed':
+      case 'error':
+        return AppColors.error;
+      case 'started':
+        return AppColors.info;
+      default:
+        return AppColors.warning;
+    }
+  }
+
+  Future<void> _pickPlaybackLogDate(
+    BuildContext context,
+    AppController controller,
+  ) async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: controller.selectedPlaybackLogDate ?? now,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(now.year + 2, 12, 31),
+    );
+    if (picked != null) {
+      await controller.setPlaybackLogDate(picked);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final nativeStats = controller.nativeHeartbeatStats;
     final nativeBody = nativeStats['body'] ?? '';
     final nativeAt = nativeStats['lastAt'] ?? '';
     final nativeParsed = _parseSummary(nativeBody);
@@ -1120,101 +1168,432 @@ class _ApiLogSection extends StatelessWidget {
         ? _cleanMessage(nativeParsed.message)
         : '';
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final logsData = controller.playbackLogsData;
+    final logs = controller.playbackLogs;
+    final selectedDateKey = controller.selectedPlaybackLogDateKey;
+    final hasDateFilter = controller.hasPlaybackLogDateFilter;
+    final isLoading = controller.isLoadingPlaybackLogs;
+    final isLoadingMore = controller.isLoadingMorePlaybackLogs;
+    final hasMore = controller.hasMorePlaybackLogs;
+    final error = controller.playbackLogsError;
+    final fetchedAt = controller.lastPlaybackLogsFetchedAt;
+    final formattedFetchedAt = fetchedAt == null
+        ? ''
+        : '${fetchedAt.hour.toString().padLeft(2, '0')}:'
+            '${fetchedAt.minute.toString().padLeft(2, '0')}:'
+            '${fetchedAt.second.toString().padLeft(2, '0')}';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  Icons.sync_lock_rounded,
-                  color: AppColors.accent,
-                  size: 20,
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.sync_lock_rounded,
+                      color: AppColors.accent,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Background Sync',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    StatusPill(
+                      label: statusLabel,
+                      color: statusColor,
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'Background Sync',
+                const SizedBox(height: 10),
+                if (nativeBody.isEmpty) ...[
+                  const Text(
+                    'Background auto-sync runs automatically every 1 minute to keep this screen connected.',
                     style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      color: AppColors.textSecondary,
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                StatusPill(
-                  label: statusLabel,
-                  color: statusColor,
+                  const SizedBox(height: 10),
+                ] else ...[
+                  if (cleanMsg.isNotEmpty) ...[
+                    Text(
+                      cleanMsg,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (nativeHb != null) ...[
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        if (nativeHb.device?.deviceStatus.isNotEmpty == true)
+                          _MetricChip(
+                            label: 'Device',
+                            value: nativeHb.device!.deviceStatus.toUpperCase(),
+                          ),
+                        if (nativeHb.playerSync?.screenName.isNotEmpty == true)
+                          _MetricChip(
+                            label: 'Screen',
+                            value: nativeHb.playerSync!.screenName,
+                          ),
+                        if (nativeHb.playerSync?.orientation.isNotEmpty == true)
+                          _MetricChip(
+                            label: 'Orientation',
+                            value:
+                                nativeHb.playerSync!.orientation.toUpperCase(),
+                          ),
+                        if (nativeHb.playerSync != null)
+                          _MetricChip(
+                            label: 'Media',
+                            value: nativeHb.playerSync!.content.isNotEmpty
+                                ? nativeHb.playerSync!.content.first.displayName
+                                : 'None',
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                ],
+                Text(
+                  nativeAt.isNotEmpty
+                      ? 'Last run: $nativeAt • Total runs: ${nativeStats['count'] ?? '0'}'
+                      : 'Total runs: ${nativeStats['count'] ?? '0'}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            if (nativeBody.isEmpty) ...[
-              const Text(
-                'Background auto-sync runs automatically every 1 minute to keep this screen connected.',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: AppColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.history_rounded,
+                      color: AppColors.accent,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Playback Logs',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Refresh Playback Logs',
+                      onPressed: isLoading ? null : onRefreshLogs,
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 10),
-            ] else ...[
-              if (cleanMsg.isNotEmpty) ...[
-                Text(
-                  cleanMsg,
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: isLoading
+                          ? null
+                          : () => _pickPlaybackLogDate(context, controller),
+                      icon: const Icon(
+                        Icons.calendar_today_rounded,
+                        size: 16,
+                      ),
+                      label: Text(selectedDateKey ?? 'All Dates'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.textPrimary,
+                        side: const BorderSide(color: AppColors.cardBorder),
+                        backgroundColor: AppColors.surfaceElevated,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                      ),
+                    ),
+                    if (hasDateFilter)
+                      TextButton(
+                        onPressed: isLoading
+                            ? null
+                            : () => controller.setPlaybackLogDate(null),
+                        child: const Text('Clear'),
+                      ),
+                  ],
+                ),
+                if (isLoading && logs.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  const ClipRRect(
+                    borderRadius: BorderRadius.all(Radius.circular(999)),
+                    child: LinearProgressIndicator(
+                      minHeight: 3,
+                      backgroundColor: AppColors.surfaceElevated,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        AppColors.primary,
+                      ),
+                    ),
+                  ),
+                ],
+                if (logsData != null) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      if (logsData.deviceCode.isNotEmpty)
+                        _MetricChip(
+                          label: 'Device Code',
+                          value: logsData.deviceCode,
+                        ),
+                      if (logsData.deviceId != null)
+                        _MetricChip(
+                          label: 'Device ID',
+                          value: '${logsData.deviceId}',
+                        ),
+                    ],
+                  ),
+                  if (formattedFetchedAt.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Fetched from server at $formattedFetchedAt',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ],
+                if (error != null && error.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.error.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppColors.error.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          color: AppColors.error,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            error,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: isLoading ? null : onRefreshLogs,
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                if (isLoading && logs.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 20),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                          SizedBox(height: 10),
+                          Text(
+                            'Loading playback logs...',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else if (logs.isEmpty)
+                  Text(
+                    selectedDateKey != null
+                        ? 'No playback logs found for $selectedDateKey.'
+                        : 'No playback logs returned by server for this device.',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textSecondary,
+                    ),
+                  )
+                else ...[
+                  ...logs.map(
+                    (log) => _PlaybackLogTile(
+                      log: log,
+                      statusColor: _playbackStatusColor(log.status),
+                    ),
+                  ),
+                  if (!hasDateFilter && (hasMore || isLoadingMore)) ...[
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: isLoadingMore ? null : onLoadMoreLogs,
+                        icon: isLoadingMore
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.primary,
+                                ),
+                              )
+                            : const Icon(Icons.expand_more_rounded, size: 18),
+                        label: Text(
+                          isLoadingMore ? 'Loading more...' : 'Load More',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.textPrimary,
+                          side: const BorderSide(color: AppColors.cardBorder),
+                          backgroundColor: AppColors.surfaceElevated,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PlaybackLogTile extends StatelessWidget {
+  const _PlaybackLogTile({
+    required this.log,
+    required this.statusColor,
+  });
+
+  final PlaybackLogRecord log;
+  final Color statusColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final statusText =
+        log.status.isNotEmpty ? log.status.toUpperCase() : 'UNKNOWN';
+    final title = log.playbackLogId != null
+        ? 'Log ${log.playbackLogId}'
+        : 'Playback Log';
+    final metaParts = <String>[
+      if (log.creativeId != null) 'Creative ${log.creativeId}',
+      if (log.screenId != null) 'Screen ${log.screenId}',
+      if (log.schedulerId != null) 'Scheduler ${log.schedulerId}',
+      '${log.playedSeconds}s',
+    ];
+    final completed = log.completedOn?.trim() ?? '';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                     color: AppColors.textPrimary,
                   ),
                 ),
-                const SizedBox(height: 10),
-              ],
-              if (nativeHb != null) ...[
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    if (nativeHb.device?.deviceStatus.isNotEmpty == true)
-                      _MetricChip(
-                        label: 'Device',
-                        value: nativeHb.device!.deviceStatus.toUpperCase(),
-                      ),
-                    if (nativeHb.playerSync?.screenName.isNotEmpty == true)
-                      _MetricChip(
-                        label: 'Screen',
-                        value: nativeHb.playerSync!.screenName,
-                      ),
-                    if (nativeHb.playerSync?.orientation.isNotEmpty == true)
-                      _MetricChip(
-                        label: 'Orientation',
-                        value: nativeHb.playerSync!.orientation.toUpperCase(),
-                      ),
-                    if (nativeHb.playerSync != null)
-                      _MetricChip(
-                        label: 'Media',
-                        value: nativeHb.playerSync!.content.isNotEmpty
-                            ? nativeHb.playerSync!.content.first.displayName
-                            : 'None',
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-              ],
+              ),
+              const SizedBox(width: 8),
+              StatusPill(label: statusText, color: statusColor),
             ],
+          ),
+          if (metaParts.isNotEmpty) ...[
+            const SizedBox(height: 6),
             Text(
-              nativeAt.isNotEmpty
-                  ? 'Last run: $nativeAt • Total runs: ${nativeStats['count'] ?? '0'}'
-                  : 'Total runs: ${nativeStats['count'] ?? '0'}',
+              metaParts.join(' • '),
               style: const TextStyle(
                 fontSize: 12,
                 color: AppColors.textSecondary,
               ),
             ),
           ],
-        ),
+          if (log.startedOn.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Started: ${log.startedOn}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textMuted,
+              ),
+            ),
+          ],
+          if (completed.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              'Completed: $completed',
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textMuted,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
