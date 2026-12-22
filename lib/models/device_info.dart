@@ -59,8 +59,10 @@ class DeviceInfo {
   }
 
   factory DeviceInfo.fromMap(Map<String, dynamic> map) {
+    final rawCode = (map['deviceCode'] ?? '').toString().trim().toUpperCase();
+    final shortCode = rawCode.length > 8 ? rawCode.substring(0, 8) : rawCode;
     return DeviceInfo(
-      deviceCode: (map['deviceCode'] ?? '').toString(),
+      deviceCode: shortCode,
       hardwareId: (map['hardwareId'] ?? '').toString(),
       manufacturer: (map['manufacturer'] ?? '').toString(),
       brand: (map['brand'] ?? '').toString(),

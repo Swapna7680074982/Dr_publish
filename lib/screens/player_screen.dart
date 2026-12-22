@@ -44,7 +44,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   int _elapsedSeconds = 0;
   int? _activePlaybackLogId;
   // bool _paused = false;
-  bool _showHud = true;
+  bool _showHud = false;
   PlayerFitMode _fitMode = PlayerFitMode.contain;
 
   String _lastSyncSignature = '';
@@ -54,7 +54,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    _scheduleHudAutoHide();
     widget.controller.addListener(_onControllerUpdated);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (mounted) {
@@ -299,7 +298,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 backgroundColor: Colors.black,
                 body: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: _toggleHud,
+                  onDoubleTap: _toggleHud,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -336,35 +335,36 @@ class _PlayerScreenState extends State<PlayerScreen>
                               item.loopCount > 1,
                           onRefresh: _syncAndPlay,
                         ),
-                      if (!_showHud)
-                        Positioned(
-                          top: 12,
-                          right: 12,
-                          child: SafeArea(
-                            child: Material(
-                              color: Colors.black.withValues(alpha: 0.48),
-                              borderRadius: BorderRadius.circular(999),
-                              child: IconButton(
-                                tooltip: 'Settings & Controls',
-                                icon: const Icon(
-                                  Icons.settings_rounded,
-                                  color: Colors.white70,
-                                  size: 20,
-                                ),
-                                onPressed: () {
-                                  _toggleHud();
-                                  _hudHideTimer?.cancel();
-                                  AutoLaunchSetupDialog.showSettings(
-                                    context,
-                                    widget.controller,
-                                  ).then((_) {
-                                    if (mounted) _scheduleHudAutoHide();
-                                  });
-                                },
-                              ),
-                            ),
-                          ),
-                        ),
+                      // Settings and all actions appear only on double tap
+                      // if (!_showHud)
+                      //   Positioned(
+                      //     top: 12,
+                      //     right: 12,
+                      //     child: SafeArea(
+                      //       child: Material(
+                      //         color: Colors.black.withValues(alpha: 0.48),
+                      //         borderRadius: BorderRadius.circular(999),
+                      //         child: IconButton(
+                      //           tooltip: 'Settings & Controls',
+                      //           icon: const Icon(
+                      //             Icons.settings_rounded,
+                      //             color: Colors.white70,
+                      //             size: 20,
+                      //           ),
+                      //           onPressed: () {
+                      //             _toggleHud();
+                      //             _hudHideTimer?.cancel();
+                      //             AutoLaunchSetupDialog.showSettings(
+                      //               context,
+                      //               widget.controller,
+                      //             ).then((_) {
+                      //               if (mounted) _scheduleHudAutoHide();
+                      //             });
+                      //           },
+                      //         ),
+                      //       ),
+                      //     ),
+                      //   ),
                       if (_showHud)
                         _PlayerHudOverlay(
                           controller: widget.controller,

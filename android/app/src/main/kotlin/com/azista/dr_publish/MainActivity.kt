@@ -352,8 +352,13 @@ class MainActivity : FlutterActivity() {
         }
         val appLabel = applicationInfo.loadLabel(packageManager)?.toString() ?: ""
 
+        val generatedDeviceCode = androidId
+            .filter { it.isLetterOrDigit() }
+            .uppercase()
+            .take(8)
+
         return mapOf(
-            "deviceCode" to androidId.uppercase(),
+            "deviceCode" to generatedDeviceCode,
             "hardwareId" to androidId,
             "manufacturer" to (Build.MANUFACTURER ?: ""),
             "brand" to (Build.BRAND ?: ""),
