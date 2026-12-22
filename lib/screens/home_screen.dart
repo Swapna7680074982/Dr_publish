@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../core/theme/app_theme.dart';
+import '../core/utils/date_formatters.dart';
 import '../core/utils/responsive.dart';
 import '../models/api_response.dart';
 import '../models/heartbeat_models.dart';
@@ -804,7 +805,10 @@ class _SyncStatusCard extends StatelessWidget {
                     value: deviceStatus.toUpperCase(),
                   ),
                 if (lastSeen.isNotEmpty)
-                  _MetricChip(label: 'Last Seen', value: lastSeen),
+                  _MetricChip(
+                    label: 'Last Seen',
+                    value: AppDateFormat.formatDateTimeString(lastSeen),
+                  ),
                 _MetricChip(label: 'Sync Count', value: nativeCount),
               ],
             ),
@@ -1170,18 +1174,18 @@ class _ApiLogSection extends StatelessWidget {
 
     final logsData = controller.playbackLogsData;
     final logs = controller.playbackLogs;
-    final selectedDateKey = controller.selectedPlaybackLogDateKey;
+    final selectedDate = controller.selectedPlaybackLogDate;
+    final selectedDateDisplay = selectedDate == null
+        ? null
+        : AppDateFormat.formatDate(selectedDate);
     final hasDateFilter = controller.hasPlaybackLogDateFilter;
     final isLoading = controller.isLoadingPlaybackLogs;
     final isLoadingMore = controller.isLoadingMorePlaybackLogs;
     final hasMore = controller.hasMorePlaybackLogs;
     final error = controller.playbackLogsError;
     final fetchedAt = controller.lastPlaybackLogsFetchedAt;
-    final formattedFetchedAt = fetchedAt == null
-        ? ''
-        : '${fetchedAt.hour.toString().padLeft(2, '0')}:'
-            '${fetchedAt.minute.toString().padLeft(2, '0')}:'
-            '${fetchedAt.second.toString().padLeft(2, '0')}';
+    final formattedFetchedAt =
+        fetchedAt == null ? '' : AppDateFormat.formatTime(fetchedAt);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1273,7 +1277,7 @@ class _ApiLogSection extends StatelessWidget {
                 ],
                 Text(
                   nativeAt.isNotEmpty
-                      ? 'Last run: $nativeAt • Total runs: ${nativeStats['count'] ?? '0'}'
+                      ? 'Last run: ${AppDateFormat.formatDateTimeString(nativeAt)} • Total runs: ${nativeStats['count'] ?? '0'}'
                       : 'Total runs: ${nativeStats['count'] ?? '0'}',
                   style: const TextStyle(
                     fontSize: 12,
@@ -1329,7 +1333,7 @@ class _ApiLogSection extends StatelessWidget {
                         Icons.calendar_today_rounded,
                         size: 16,
                       ),
-                      label: Text(selectedDateKey ?? 'All Dates'),
+                      label: Text(selectedDateDisplay ?? 'All Dates'),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppColors.textPrimary,
                         side: const BorderSide(color: AppColors.cardBorder),
@@ -1457,8 +1461,8 @@ class _ApiLogSection extends StatelessWidget {
                   )
                 else if (logs.isEmpty)
                   Text(
-                    selectedDateKey != null
-                        ? 'No playback logs found for $selectedDateKey.'
+                    selectedDateDisplay != null
+                        ? 'No playback logs found for $selectedDateDisplay.'
                         : 'No playback logs returned by server for this device.',
                     style: const TextStyle(
                       fontSize: 13,
@@ -1576,7 +1580,7 @@ class _PlaybackLogTile extends StatelessWidget {
           if (log.startedOn.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
-              'Started: ${log.startedOn}',
+              'Started: ${AppDateFormat.formatDateTimeString(log.startedOn)}',
               style: const TextStyle(
                 fontSize: 11,
                 color: AppColors.textMuted,
@@ -1586,7 +1590,7 @@ class _PlaybackLogTile extends StatelessWidget {
           if (completed.isNotEmpty) ...[
             const SizedBox(height: 2),
             Text(
-              'Completed: $completed',
+              'Completed: ${AppDateFormat.formatDateTimeString(completed)}',
               style: const TextStyle(
                 fontSize: 11,
                 color: AppColors.textMuted,

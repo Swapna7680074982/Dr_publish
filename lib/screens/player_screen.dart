@@ -43,7 +43,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   int _currentLoop = 1;
   int _elapsedSeconds = 0;
   int? _activePlaybackLogId;
-  bool _paused = false;
+  // bool _paused = false;
   bool _showHud = true;
   PlayerFitMode _fitMode = PlayerFitMode.contain;
 
@@ -175,7 +175,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _currentLoop = 1;
     _elapsedSeconds = 0;
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || _paused) return;
+      if (!mounted) return;
       final item = _currentCreative;
       if (item == null) return;
 
@@ -278,19 +278,20 @@ class _PlayerScreenState extends State<PlayerScreen>
               const SingleActivator(LogicalKeyboardKey.escape): _exitToHome,
               const SingleActivator(LogicalKeyboardKey.select): _toggleHud,
               const SingleActivator(LogicalKeyboardKey.enter): _toggleHud,
-              const SingleActivator(LogicalKeyboardKey.space): () {
-                _scheduleHudAutoHide();
-                setState(() => _paused = !_paused);
-              },
-              const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-                final items = sync?.content;
-                if (items != null && items.length > 1) {
-                  setState(() {
-                    _currentIndex = (_currentIndex + 1) % items.length;
-                    _elapsedSeconds = 0;
-                  });
-                }
-              },
+              // Play/pause and next controls disabled per request
+              // const SingleActivator(LogicalKeyboardKey.space): () {
+              //   _scheduleHudAutoHide();
+              //   setState(() => _paused = !_paused);
+              // },
+              // const SingleActivator(LogicalKeyboardKey.arrowRight): () {
+              //   final items = sync?.content;
+              //   if (items != null && items.length > 1) {
+              //     setState(() {
+              //       _currentIndex = (_currentIndex + 1) % items.length;
+              //       _elapsedSeconds = 0;
+              //     });
+              //   }
+              // },
             },
             child: Focus(
               autofocus: true,
@@ -371,7 +372,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           elapsedSeconds: _elapsedSeconds,
                           currentLoop: _currentLoop,
                           totalItems: sync?.content.length ?? 0,
-                          paused: _paused,
+                          // paused: _paused,
                           fitMode: _fitMode,
                           onBack: _exitToHome,
                           onSync: () {
@@ -387,26 +388,26 @@ class _PlayerScreenState extends State<PlayerScreen>
                             if (mounted) _scheduleHudAutoHide();
                           },
                           onCycleFit: _cycleFitMode,
-                          onTogglePause: () {
-                            _scheduleHudAutoHide();
-                            setState(() => _paused = !_paused);
-                          },
-                          onSkip: () {
-                            _scheduleHudAutoHide();
-                            final items = sync?.content;
-                            if (items != null && items.isNotEmpty) {
-                              setState(() {
-                                _currentIndex =
-                                    (_currentIndex + 1) % items.length;
-                                _currentLoop = 1;
-                                _elapsedSeconds = 0;
-                              });
-                              final next = _currentCreative;
-                              if (next != null) {
-                                _reportPlaybackEvent(next, 'started');
-                              }
-                            }
-                          },
+                          // onTogglePause: () {
+                          //   _scheduleHudAutoHide();
+                          //   setState(() => _paused = !_paused);
+                          // },
+                          // onSkip: () {
+                          //   _scheduleHudAutoHide();
+                          //   final items = sync?.content;
+                          //   if (items != null && items.isNotEmpty) {
+                          //     setState(() {
+                          //       _currentIndex =
+                          //           (_currentIndex + 1) % items.length;
+                          //       _currentLoop = 1;
+                          //       _elapsedSeconds = 0;
+                          //     });
+                          //     final next = _currentCreative;
+                          //     if (next != null) {
+                          //       _reportPlaybackEvent(next, 'started');
+                          //     }
+                          //   }
+                          // },
                         ),
                     ],
                   ),
@@ -686,14 +687,14 @@ class _PlayerHudOverlay extends StatelessWidget {
     required this.elapsedSeconds,
     required this.currentLoop,
     required this.totalItems,
-    required this.paused,
+    // required this.paused,
     required this.fitMode,
     required this.onBack,
     required this.onSync,
     required this.onOpenSettings,
     required this.onCycleFit,
-    required this.onTogglePause,
-    required this.onSkip,
+    // required this.onTogglePause,
+    // required this.onSkip,
   });
 
   final AppController controller;
@@ -701,14 +702,14 @@ class _PlayerHudOverlay extends StatelessWidget {
   final int elapsedSeconds;
   final int currentLoop;
   final int totalItems;
-  final bool paused;
+  // final bool paused;
   final PlayerFitMode fitMode;
   final VoidCallback onBack;
   final VoidCallback onSync;
   final VoidCallback onOpenSettings;
   final VoidCallback onCycleFit;
-  final VoidCallback onTogglePause;
-  final VoidCallback onSkip;
+  // final VoidCallback onTogglePause;
+  // final VoidCallback onSkip;
 
   @override
   Widget build(BuildContext context) {
@@ -865,20 +866,21 @@ class _PlayerHudOverlay extends StatelessWidget {
                               ],
                             ),
                           ),
-                          IconButton(
-                            onPressed: onTogglePause,
-                            icon: Icon(
-                              paused
-                                  ? Icons.play_arrow_rounded
-                                  : Icons.pause_rounded,
-                            ),
-                            tooltip: paused ? 'Resume' : 'Pause',
-                          ),
-                          IconButton(
-                            onPressed: onSkip,
-                            icon: const Icon(Icons.skip_next_rounded),
-                            tooltip: 'Next Creative',
-                          ),
+                          // Play/pause and next buttons disabled per request
+                          // IconButton(
+                          //   onPressed: onTogglePause,
+                          //   icon: Icon(
+                          //     paused
+                          //         ? Icons.play_arrow_rounded
+                          //         : Icons.pause_rounded,
+                          //   ),
+                          //   tooltip: paused ? 'Resume' : 'Pause',
+                          // ),
+                          // IconButton(
+                          //   onPressed: onSkip,
+                          //   icon: const Icon(Icons.skip_next_rounded),
+                          //   tooltip: 'Next Creative',
+                          // ),
                         ],
                       ),
                       if (total > 0) ...[
