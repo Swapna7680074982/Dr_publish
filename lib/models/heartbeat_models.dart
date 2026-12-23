@@ -108,19 +108,104 @@ class HeartbeatCreativeItem {
   final int loopCount;
   final String loopLabel;
 
+  String get _urlPathLower {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return '';
+    return Uri.tryParse(trimmed)?.path.toLowerCase() ?? trimmed.toLowerCase();
+  }
+
+  static const Set<String> _imageExtensions = {
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.gif',
+    '.webp',
+  };
+
+  static const Set<String> _videoExtensions = {
+    '.mp4',
+    '.mov',
+    '.avi',
+    '.mkv',
+    '.webm',
+  };
+
+  static const Set<String> _documentExtensions = {
+    '.doc',
+    '.docx',
+    '.ppt',
+    '.pptx',
+  };
+
+  static bool _matchesExtension(String path, Set<String> extensions) =>
+      extensions.any(path.endsWith);
+
   bool get isImage {
+    final path = _urlPathLower;
+    if (_matchesExtension(path, _imageExtensions)) return true;
+    if (_matchesExtension(path, _videoExtensions) ||
+        _matchesExtension(path, _documentExtensions) ||
+        path.endsWith('.pdf')) {
+      return false;
+    }
     final normalized = type.toLowerCase().trim();
     return normalized == 'imgs' ||
         normalized == 'img' ||
         normalized == 'image' ||
-        normalized == 'images';
+        normalized == 'images' ||
+        normalized == 'jpg' ||
+        normalized == 'jpeg' ||
+        normalized == 'png' ||
+        normalized == 'gif' ||
+        normalized == 'webp';
   }
 
   bool get isVideo {
+    final path = _urlPathLower;
+    if (_matchesExtension(path, _videoExtensions)) return true;
+    if (_matchesExtension(path, _imageExtensions) ||
+        _matchesExtension(path, _documentExtensions) ||
+        path.endsWith('.pdf')) {
+      return false;
+    }
     final normalized = type.toLowerCase().trim();
     return normalized == 'video' ||
         normalized == 'videos' ||
-        normalized == 'mp4';
+        normalized == 'mp4' ||
+        normalized == 'mov' ||
+        normalized == 'avi' ||
+        normalized == 'mkv' ||
+        normalized == 'webm';
+  }
+
+  bool get isPdf {
+    final path = _urlPathLower;
+    if (path.endsWith('.pdf')) return true;
+    // Do not treat non-PDF document extensions (e.g. .docx, .pptx) as PDFs.
+    if (_matchesExtension(path, _documentExtensions) ||
+        _matchesExtension(path, _imageExtensions) ||
+        _matchesExtension(path, _videoExtensions)) {
+      return false;
+    }
+    final normalized = type.toLowerCase().trim();
+    return normalized == 'pdf' || normalized == 'pdfs';
+  }
+
+  bool get isDocument {
+    final path = _urlPathLower;
+    if (_matchesExtension(path, _documentExtensions)) return true;
+    if (path.endsWith('.pdf') ||
+        _matchesExtension(path, _imageExtensions) ||
+        _matchesExtension(path, _videoExtensions)) {
+      return false;
+    }
+    final normalized = type.toLowerCase().trim();
+    return normalized == 'document' ||
+        normalized == 'documents' ||
+        normalized == 'doc' ||
+        normalized == 'docx' ||
+        normalized == 'ppt' ||
+        normalized == 'pptx';
   }
 
   bool get canReportPlayback => creativeId != null && schedulerId != null;

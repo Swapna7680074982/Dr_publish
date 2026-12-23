@@ -305,6 +305,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                       if (sync != null && sync.isScreenOff)
                         _ScreenOffStage(
                           sync: sync,
+                          deviceCode: widget.controller.deviceCode,
                           onRefresh: _syncAndPlay,
                         )
                       else if (sync == null || sync.content.isEmpty || item == null)
@@ -424,10 +425,12 @@ class _PlayerScreenState extends State<PlayerScreen>
 class _ScreenOffStage extends StatelessWidget {
   const _ScreenOffStage({
     required this.sync,
+    required this.deviceCode,
     required this.onRefresh,
   });
 
   final HeartbeatPlayerSync sync;
+  final String deviceCode;
   final Future<void> Function() onRefresh;
 
   @override
@@ -470,7 +473,7 @@ class _ScreenOffStage extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Device ${sync.deviceCode} • Status: ${sync.screenStatus.toUpperCase()}',
+                        'Device $deviceCode • Status: ${sync.screenStatus.toUpperCase()}',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           fontSize: 13,
@@ -586,18 +589,66 @@ class _CreativeStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (item.isPdf &&
+        item.url.isNotEmpty &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      return SizedBox.expand(
+        key: ValueKey(
+          'pdf_${contentIndex}_${item.creativeId}_${item.url}_${fitMode.name}',
+        ),
+        child: IgnorePointer(
+          child: AndroidView(
+            viewType: 'com.azista.dr_publish/pdf_view',
+            creationParams: <String, dynamic>{
+              'url': item.url,
+              'durationSeconds': item.duration,
+              'loop': loopSingle,
+              'fitMode': fitMode.name,
+            },
+            creationParamsCodec: const StandardMessageCodec(),
+          ),
+        ),
+      );
+    }
+
+    if (item.isDocument &&
+        item.url.isNotEmpty &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      return SizedBox.expand(
+        key: ValueKey(
+          'doc_${contentIndex}_${item.creativeId}_${item.url}',
+        ),
+        child: IgnorePointer(
+          child: AndroidView(
+            viewType: 'com.azista.dr_publish/document_view',
+            creationParams: <String, dynamic>{
+              'url': item.url,
+              'name': item.name,
+              'durationSeconds': item.duration,
+            },
+            creationParamsCodec: const StandardMessageCodec(),
+          ),
+        ),
+      );
+    }
+
     if (item.isVideo &&
         item.url.isNotEmpty &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
       return SizedBox.expand(
-        key: ValueKey('video_${contentIndex}_${item.creativeId}_${item.url}'),
+        key: ValueKey(
+          'video_${contentIndex}_${item.creativeId}_${item.url}_${fitMode.name}',
+        ),
         child: IgnorePointer(
           child: AndroidView(
             viewType: 'com.azista.dr_publish/video_view',
             creationParams: <String, dynamic>{
               'url': item.url,
               'loop': loopSingle,
+              'fitMode': fitMode.name,
             },
             creationParamsCodec: const StandardMessageCodec(),
           ),

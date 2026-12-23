@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
+import java.security.SecureRandom
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.engine.FlutterEngine
@@ -31,6 +32,8 @@ class MainActivity : FlutterActivity() {
     private val deviceChannel = "com.azista.dr_publish/device"
     private val heartbeatChannelName = "com.azista.dr_publish/heartbeat"
     private val videoViewType = "com.azista.dr_publish/video_view"
+    private val pdfViewType = "com.azista.dr_publish/pdf_view"
+    private val documentViewType = "com.azista.dr_publish/document_view"
     private var heartbeatMethodChannel: MethodChannel? = null
     private var hasPausedOnce = false
 
@@ -107,6 +110,14 @@ class MainActivity : FlutterActivity() {
         flutterEngine.platformViewsController.registry.registerViewFactory(
             videoViewType,
             NativeVideoViewFactory()
+        )
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            pdfViewType,
+            NativePdfViewFactory()
+        )
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            documentViewType,
+            NativeDocumentViewFactory()
         )
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, storageChannel)
@@ -335,6 +346,27 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun getOrCreateInstallDeviceCode(): String {
+        val prefs = getSharedPreferences(HeartbeatHelper.PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(HeartbeatHelper.KEY_DEVICE_CODE, "")
+            ?.trim()
+            ?.uppercase()
+            ?: ""
+        if (existing.isNotEmpty()) {
+            return existing
+        }
+
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val random = SecureRandom()
+        val generated = buildString(8) {
+            repeat(8) {
+                append(alphabet[random.nextInt(alphabet.length)])
+            }
+        }
+        prefs.edit().putString(HeartbeatHelper.KEY_DEVICE_CODE, generated).apply()
+        return generated
+    }
+
     @SuppressLint("HardwareIds")
     private fun readDeviceInfo(): Map<String, Any> {
         val androidId = Settings.Secure.getString(
@@ -352,10 +384,7 @@ class MainActivity : FlutterActivity() {
         }
         val appLabel = applicationInfo.loadLabel(packageManager)?.toString() ?: ""
 
-        val generatedDeviceCode = androidId
-            .filter { it.isLetterOrDigit() }
-            .uppercase()
-            .take(8)
+        val generatedDeviceCode = getOrCreateInstallDeviceCode()
 
         return mapOf(
             "deviceCode" to generatedDeviceCode,

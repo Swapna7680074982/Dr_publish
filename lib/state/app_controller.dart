@@ -398,7 +398,16 @@ class AppController extends ChangeNotifier {
       await _storage.setString(StorageKeys.username, _username);
       await _storage.setString(StorageKeys.onboarded, 'true');
 
-      if (autoStartHeartbeat && _deviceCode.isNotEmpty) {
+      if (_deviceCode.isEmpty &&
+          _deviceInfo != null &&
+          _deviceInfo!.deviceCode.isNotEmpty) {
+        _deviceCode = _deviceInfo!.deviceCode;
+        await _storage.setString(StorageKeys.deviceCode, _deviceCode);
+      }
+
+      if (_deviceCode.isNotEmpty) {
+        await registerDevice(_deviceCode);
+      } else if (autoStartHeartbeat) {
         await ensureHeartbeatRunning(sendImmediately: false);
       }
     } else {

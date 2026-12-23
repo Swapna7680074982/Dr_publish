@@ -34,6 +34,8 @@ class _HomeScreenState extends State<HomeScreen>
   late final TabController _tabController;
   bool _autoNavigatedToPlayer = false;
   bool _syncInFlight = false;
+  bool _autoRegisterInFlight = false;
+  String? _lastAutoRegisteredCode;
   DateTime? _lastAutoSyncAt;
 
   @override
@@ -93,6 +95,8 @@ class _HomeScreenState extends State<HomeScreen>
       }
       if (widget.controller.isAuthenticated &&
           widget.controller.deviceCode.isNotEmpty) {
+        await _autoRegisterIfNeeded();
+        if (!mounted) return;
         if (widget.controller.autoStartHeartbeat) {
           await widget.controller.ensureHeartbeatRunning(sendImmediately: false);
         }
@@ -100,6 +104,29 @@ class _HomeScreenState extends State<HomeScreen>
       }
     } finally {
       _syncInFlight = false;
+    }
+  }
+
+  Future<void> _autoRegisterIfNeeded({bool force = false}) async {
+    final ctrl = widget.controller;
+    if (_autoRegisterInFlight || !ctrl.isAuthenticated || ctrl.isDevicePaired) {
+      return;
+    }
+    final code = ctrl.deviceCode.trim().toUpperCase();
+    if (code.isEmpty) return;
+
+    final alreadyPending = ctrl.pairingStatus.toLowerCase().trim() == 'pending';
+    final sameCodeAttempted = _lastAutoRegisteredCode == code;
+    if (!force && (alreadyPending || sameCodeAttempted)) {
+      return;
+    }
+
+    _autoRegisterInFlight = true;
+    _lastAutoRegisteredCode = code;
+    try {
+      await ctrl.registerDevice(code);
+    } finally {
+      _autoRegisterInFlight = false;
     }
   }
 
@@ -202,6 +229,7 @@ class _HomeScreenState extends State<HomeScreen>
       _deviceCodeController.text = widget.controller.deviceCode;
     }
     if (widget.controller.deviceCode.isNotEmpty) {
+      await _autoRegisterIfNeeded(force: true);
       await _sendHeartbeatNow();
       await widget.controller.fetchPlaybackLogs();
     } else {
@@ -280,6 +308,7 @@ class _HomeScreenState extends State<HomeScreen>
             if (detected.isNotEmpty) {
               _deviceCodeController.text = detected;
               _showSnack('Detected device code: $detected');
+              await _autoRegisterIfNeeded(force: true);
             } else {
               _showSnack(
                 'Hardware device ID unavailable on this platform.',
@@ -695,6 +724,12 @@ class _DeviceRegistrationCard extends StatelessWidget {
               controller: deviceCodeController,
               readOnly: controller.isDevicePaired,
               textCapitalization: TextCapitalization.characters,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                if (!controller.isDevicePaired && !controller.isBusy) {
+                  onRegister();
+                }
+              },
               decoration: InputDecoration(
                 labelText: 'Device Code',
                 hintText: 'Enter or detect device code',
@@ -722,12 +757,47 @@ class _DeviceRegistrationCard extends StatelessWidget {
               ],
             ),
             if (!controller.isDevicePaired) ...[
-              const SizedBox(height: 14),
-              GradientActionButton(
-                label: 'Register Device',
-                icon: Icons.link_rounded,
-                isLoading: controller.isBusy,
-                onPressed: onRegister,
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  if (controller.isBusy) ...[
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ] else ...[
+                    Icon(
+                      pairing == 'pending'
+                          ? Icons.hourglass_top_rounded
+                          : Icons.autorenew_rounded,
+                      size: 16,
+                      color: pairing == 'pending'
+                          ? AppColors.warning
+                          : AppColors.textSecondary,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: Text(
+                      controller.isBusy
+                          ? 'Registering device automatically...'
+                          : (pairing == 'pending'
+                              ? 'Registered automatically — waiting for CMS pairing.'
+                              : (controller.lastRegisterMessage.isNotEmpty
+                                  ? controller.lastRegisterMessage
+                                  : 'Device registers automatically when online.')),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ],
@@ -995,9 +1065,13 @@ class _PlayerSyncSection extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Icon(
-                                item.isVideo
-                                    ? Icons.videocam_outlined
-                                    : Icons.image_outlined,
+                                item.isPdf
+                                    ? Icons.picture_as_pdf_rounded
+                                    : (item.isDocument
+                                        ? Icons.description_rounded
+                                        : (item.isVideo
+                                            ? Icons.videocam_outlined
+                                            : Icons.image_outlined)),
                                 color: AppColors.accent,
                               ),
                             ),
