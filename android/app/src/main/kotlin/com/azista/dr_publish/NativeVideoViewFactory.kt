@@ -15,6 +15,45 @@ import android.widget.ProgressBar
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
+import java.util.concurrent.CopyOnWriteArraySet
+
+object NativeVideoPlaybackController {
+    private val listeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
+
+    @Volatile
+    private var activityResumed = true
+
+    @Volatile
+    private var screenOn = true
+
+    val shouldPlay: Boolean
+        get() = activityResumed && screenOn
+
+    fun register(listener: (Boolean) -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun unregister(listener: (Boolean) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    fun setActivityResumed(resumed: Boolean) {
+        activityResumed = resumed
+        notifyAllListeners()
+    }
+
+    fun setScreenOn(on: Boolean) {
+        screenOn = on
+        notifyAllListeners()
+    }
+
+    private fun notifyAllListeners() {
+        val play = shouldPlay
+        for (listener in listeners) {
+            listener(play)
+        }
+    }
+}
 
 class NativeVideoViewFactory : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
@@ -38,7 +77,27 @@ private class NativeVideoPlatformView(
     private var currentVideoHeight = 0
     private var currentSource: String? = null
     private var playbackFailedWhileStreaming = false
+    private var isPrepared = false
     private var disposed = false
+
+    private val playbackStateListener: (Boolean) -> Unit = { shouldPlay ->
+        val player = mediaPlayer
+        if (!disposed && isPrepared && player != null) {
+            try {
+                if (shouldPlay) {
+                    if (!player.isPlaying) {
+                        player.start()
+                    }
+                    updateAspectTransform(textureView.width, textureView.height)
+                } else {
+                    if (player.isPlaying) {
+                        player.pause()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     private val container = FrameLayout(context).apply {
         setBackgroundColor(Color.BLACK)
@@ -71,6 +130,7 @@ private class NativeVideoPlatformView(
         textureView.surfaceTextureListener = this
         container.addView(textureView)
         container.addView(loadingSpinner)
+        NativeVideoPlaybackController.register(playbackStateListener)
     }
 
     override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
@@ -120,6 +180,7 @@ private class NativeVideoPlatformView(
         if (disposed || source.isEmpty()) return
 
         currentSource = source
+        isPrepared = false
         val surface = Surface(surfaceTexture)
         renderSurface = surface
         try {
@@ -138,9 +199,12 @@ private class NativeVideoPlatformView(
                 }
                 setOnPreparedListener { mp ->
                     if (disposed) return@setOnPreparedListener
+                    isPrepared = true
                     loadingSpinner.visibility = View.GONE
                     mp.isLooping = loop
-                    mp.start()
+                    if (NativeVideoPlaybackController.shouldPlay) {
+                        mp.start()
+                    }
                 }
                 setOnCompletionListener { mp ->
                     if (loop && !disposed) {
@@ -202,6 +266,7 @@ private class NativeVideoPlatformView(
     }
 
     private fun releasePlayer() {
+        isPrepared = false
         try {
             mediaPlayer?.stop()
         } catch (_: Exception) {
@@ -222,6 +287,7 @@ private class NativeVideoPlatformView(
 
     override fun dispose() {
         disposed = true
+        NativeVideoPlaybackController.unregister(playbackStateListener)
         releasePlayer()
     }
 }

@@ -1,6 +1,12 @@
 package com.azista.dr_publish
 
+import android.app.ActivityManager
 import android.app.ActivityOptions
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -42,24 +48,164 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        fun launchMainActivity(context: Context) {
-            val launchIntent = Intent(context, MainActivity::class.java).apply {
+        private const val TAG = "DrPublishBoot"
+        private const val WAKE_CHANNEL_ID = "dr_publish_wake"
+        private const val WAKE_NOTIFICATION_ID = 1002
+        private const val WAKE_REQUEST_CODE = 4209
+        private const val LAUNCH_DEBOUNCE_MS = 2_000L
+
+        @Volatile
+        private var lastLaunchAttemptMs = 0L
+
+        fun buildMainIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                 )
             }
-            try {
-                val options = ActivityOptions.makeBasic()
-                if (Build.VERSION.SDK_INT >= 34) {
-                    options.setPendingIntentBackgroundActivityStartMode(
-                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                    )
+
+        fun moveExistingTaskToFront(context: Context): Boolean {
+            return try {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    ?: return false
+                val mainName = MainActivity::class.java.name
+                for (appTask in am.appTasks) {
+                    val info = appTask.taskInfo ?: continue
+                    val matchesTop = info.topActivity?.className == mainName
+                    val matchesBase = info.baseActivity?.className == mainName
+                    if (matchesTop || matchesBase) {
+                        appTask.moveToFront()
+                        return true
+                    }
                 }
-                context.startActivity(launchIntent, options.toBundle())
+                false
             } catch (e: Exception) {
-                Log.w("DrPublishBoot", "Unable to auto-launch MainActivity: ${e.message}")
+                Log.w(TAG, "moveExistingTaskToFront failed: ${e.message}")
+                false
+            }
+        }
+
+        fun launchMainActivity(context: Context, useFullScreenFallback: Boolean = true) {
+            val now = System.currentTimeMillis()
+            if (now - lastLaunchAttemptMs < LAUNCH_DEBOUNCE_MS) {
+                return
+            }
+            lastLaunchAttemptMs = now
+
+            val launchIntent = buildMainIntent(context)
+            var launched = moveExistingTaskToFront(context)
+
+            val options = ActivityOptions.makeBasic()
+            if (Build.VERSION.SDK_INT >= 34) {
+                options.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                )
+            }
+            val bundle = options.toBundle()
+
+            if (!launched) {
+                try {
+                    context.startActivity(launchIntent, bundle)
+                    launched = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Direct startActivity failed: ${e.message}")
+                }
+            }
+
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                WAKE_REQUEST_CODE,
+                launchIntent,
+                pendingFlags
+            )
+
+            if (!launched) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        pendingIntent.send(
+                            context,
+                            0,
+                            launchIntent,
+                            null,
+                            null,
+                            null,
+                            bundle
+                        )
+                    } else {
+                        pendingIntent.send()
+                    }
+                    launched = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "PendingIntent launch failed: ${e.message}")
+                }
+            }
+
+            val keyguardLocked = try {
+                val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                km?.isKeyguardLocked == true
+            } catch (_: Exception) {
+                false
+            }
+            if (useFullScreenFallback && (!launched || keyguardLocked)) {
+                postFullScreenWakeNotification(context, pendingIntent)
+            }
+        }
+
+        private fun postFullScreenWakeNotification(
+            context: Context,
+            pendingIntent: PendingIntent
+        ) {
+            try {
+                val manager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (manager.getNotificationChannel(WAKE_CHANNEL_ID) == null) {
+                        val channel = NotificationChannel(
+                            WAKE_CHANNEL_ID,
+                            "Dr Publish Auto-Open",
+                            NotificationManager.IMPORTANCE_HIGH
+                        ).apply {
+                            description = "Brings signage display window to the front on wake"
+                            setSound(null, null)
+                            enableVibration(false)
+                            setShowBadge(false)
+                        }
+                        manager.createNotificationChannel(channel)
+                    }
+                }
+                val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Notification.Builder(context, WAKE_CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    Notification.Builder(context)
+                }
+                val notification = builder
+                    .setContentTitle("dr_publish")
+                    .setContentText("Opening signage display")
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setCategory(Notification.CATEGORY_CALL)
+                    .setContentIntent(pendingIntent)
+                    .setFullScreenIntent(pendingIntent, true)
+                    .setAutoCancel(true)
+                    .build()
+                manager.notify(WAKE_NOTIFICATION_ID, notification)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to post full-screen wake notification: ${e.message}")
+            }
+        }
+
+        fun cancelWakeNotification(context: Context) {
+            try {
+                val manager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        ?: return
+                manager.cancel(WAKE_NOTIFICATION_ID)
+            } catch (_: Exception) {
             }
         }
     }

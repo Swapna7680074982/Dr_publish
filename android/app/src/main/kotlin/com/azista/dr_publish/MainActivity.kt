@@ -59,11 +59,16 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         hasPausedOnce = true
+        NativeVideoPlaybackController.setActivityResumed(false)
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        configureShowWhenLocked()
+        BootReceiver.cancelWakeNotification(this)
+        NativeVideoPlaybackController.setActivityResumed(true)
+        window?.decorView?.requestLayout()
         if (hasPausedOnce) {
             hasPausedOnce = false
             notifyPermissionsUpdated()
@@ -86,6 +91,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun configureShowWhenLocked() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)

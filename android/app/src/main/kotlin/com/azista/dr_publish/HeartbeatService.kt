@@ -58,16 +58,25 @@ class HeartbeatService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         screenUnlockReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent?) {
-                if (HeartbeatHelper.isAutoLaunchEnabled(context)) {
-                    BootReceiver.launchMainActivity(context)
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        NativeVideoPlaybackController.setScreenOn(false)
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        NativeVideoPlaybackController.setScreenOn(true)
+                        if (HeartbeatHelper.isAutoLaunchEnabled(context)) {
+                            BootReceiver.launchMainActivity(context)
+                        }
+                    }
                 }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(screenUnlockReceiver, filter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(screenUnlockReceiver, filter, RECEIVER_EXPORTED)
         } else {
             registerReceiver(screenUnlockReceiver, filter)
         }

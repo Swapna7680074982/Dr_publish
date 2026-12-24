@@ -1,7 +1,6 @@
 package com.azista.dr_publish
 
 import android.app.Activity
-import android.content.Intent
 import android.os.Bundle
 
 class HomeLauncherActivity : Activity() {
@@ -10,20 +9,16 @@ class HomeLauncherActivity : Activity() {
         forwardToMain()
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: android.content.Intent?) {
         super.onNewIntent(intent)
         forwardToMain()
     }
 
     private fun forwardToMain() {
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            )
+        val moved = BootReceiver.moveExistingTaskToFront(this)
+        if (!moved) {
+            startActivity(BootReceiver.buildMainIntent(this))
         }
-        startActivity(launchIntent)
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)
