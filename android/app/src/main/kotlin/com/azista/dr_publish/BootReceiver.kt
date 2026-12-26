@@ -11,8 +11,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.SystemClock
-import android.os.UserManager
 import android.util.Log
 import java.util.concurrent.Executors
 
@@ -29,15 +27,6 @@ class BootReceiver : BroadcastReceiver() {
                 action == "android.intent.action.QUICKBOOT_POWERON" ||
                 action == "com.htc.intent.action.QUICKBOOT_POWERON"
         if (!shouldStart) return
-
-        // Credential-encrypted SharedPreferences cannot be read before user unlock.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
-            if (userManager?.isUserUnlocked != true) {
-                Log.d(TAG, "Skipping $action until user is unlocked")
-                return
-            }
-        }
 
         // Keep 1-minute background heartbeat active if configured
         if (HeartbeatHelper.hasCredentials(context) || HeartbeatHelper.isEnabled(context)) {
@@ -63,10 +52,6 @@ class BootReceiver : BroadcastReceiver() {
         private const val WAKE_CHANNEL_ID = "dr_publish_wake"
         private const val WAKE_NOTIFICATION_ID = 1002
         private const val WAKE_REQUEST_CODE = 4209
-        private const val LAUNCH_DEBOUNCE_MS = 2_000L
-
-        @Volatile
-        private var lastLaunchAttemptElapsedMs = -1L
 
         fun buildMainIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java).apply {
@@ -85,9 +70,6 @@ class BootReceiver : BroadcastReceiver() {
                 val mainName = MainActivity::class.java.name
                 for (appTask in am.appTasks) {
                     val info = appTask.taskInfo ?: continue
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && info.numActivities <= 0) {
-                        continue
-                    }
                     val matchesTop = info.topActivity?.className == mainName
                     val matchesBase = info.baseActivity?.className == mainName
                     if (matchesTop || matchesBase) {
@@ -103,15 +85,8 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         fun launchMainActivity(context: Context, useFullScreenFallback: Boolean = true) {
-            val now = SystemClock.elapsedRealtime()
-            val last = lastLaunchAttemptElapsedMs
-            if (last >= 0L && now - last < LAUNCH_DEBOUNCE_MS) {
-                return
-            }
-            lastLaunchAttemptElapsedMs = now
-
             val launchIntent = buildMainIntent(context)
-            var launched = moveExistingTaskToFront(context)
+            val movedExisting = moveExistingTaskToFront(context)
 
             val options = ActivityOptions.makeBasic()
             if (Build.VERSION.SDK_INT >= 34) {
@@ -121,13 +96,12 @@ class BootReceiver : BroadcastReceiver() {
             }
             val bundle = options.toBundle()
 
-            if (!launched) {
-                try {
-                    context.startActivity(launchIntent, bundle)
-                    launched = true
-                } catch (e: Exception) {
-                    Log.w(TAG, "Direct startActivity failed: ${e.message}")
-                }
+            var launched = movedExisting
+            try {
+                context.startActivity(launchIntent, bundle)
+                launched = true
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct startActivity failed: ${e.message}")
             }
 
             val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -138,25 +112,23 @@ class BootReceiver : BroadcastReceiver() {
                 pendingFlags
             )
 
-            if (!launched) {
-                try {
-                    if (Build.VERSION.SDK_INT >= 34) {
-                        pendingIntent.send(
-                            context,
-                            0,
-                            launchIntent,
-                            null,
-                            null,
-                            null,
-                            bundle
-                        )
-                    } else {
-                        pendingIntent.send()
-                    }
-                    launched = true
-                } catch (e: Exception) {
-                    Log.w(TAG, "PendingIntent launch failed: ${e.message}")
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    pendingIntent.send(
+                        context,
+                        0,
+                        launchIntent,
+                        null,
+                        null,
+                        null,
+                        bundle
+                    )
+                } else {
+                    pendingIntent.send()
                 }
+                launched = true
+            } catch (e: Exception) {
+                Log.w(TAG, "PendingIntent launch failed: ${e.message}")
             }
 
             val keyguardLocked = try {
