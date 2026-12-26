@@ -69,6 +69,9 @@ class MainActivity : FlutterActivity() {
         BootReceiver.cancelWakeNotification(this)
         NativeVideoPlaybackController.setActivityResumed(true)
         window?.decorView?.requestLayout()
+        if (HeartbeatHelper.isEnabled(this) && HeartbeatHelper.hasCredentials(this)) {
+            HeartbeatHelper.startForegroundServiceSafe(this)
+        }
         if (hasPausedOnce) {
             hasPausedOnce = false
             notifyPermissionsUpdated()

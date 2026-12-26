@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.UserManager
 import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -20,6 +21,7 @@ import java.util.Locale
 
 object HeartbeatHelper {
     const val PREFS_NAME = "dr_publish_prefs"
+    private const val DP_PREFS_NAME = "dr_publish_dp_prefs"
     const val KEY_ACCESS_TOKEN = "access_token"
     const val KEY_DEVICE_CODE = "device_code"
     const val KEY_HEARTBEAT_ENABLED = "heartbeat_enabled"
@@ -37,51 +39,84 @@ object HeartbeatHelper {
     private const val ALARM_REQUEST_CODE = 4201
     private const val RESTART_REQUEST_CODE = 4202
 
+    fun isUserUnlocked(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val um = context.getSystemService(Context.USER_SERVICE) as? UserManager
+            return um?.isUserUnlocked != false
+        }
+        return true
+    }
+
+    private fun getDeviceProtectedPrefs(context: Context) =
+        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            context.createDeviceProtectedStorageContext()
+        } else {
+            context
+        }).getSharedPreferences(DP_PREFS_NAME, Context.MODE_PRIVATE)
+
     fun isEnabled(context: Context): Boolean {
+        if (!isUserUnlocked(context)) return false
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getString(KEY_HEARTBEAT_ENABLED, "false") == "true"
     }
 
     fun isAutoLaunchEnabled(context: Context): Boolean {
+        if (!isUserUnlocked(context)) {
+            return getDeviceProtectedPrefs(context).getBoolean(KEY_AUTO_LAUNCH_ENABLED, true)
+        }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_AUTO_LAUNCH_ENABLED, true)
+        val enabled = prefs.getBoolean(KEY_AUTO_LAUNCH_ENABLED, true)
+        getDeviceProtectedPrefs(context).edit().putBoolean(KEY_AUTO_LAUNCH_ENABLED, enabled).apply()
+        return enabled
     }
 
     fun setAutoLaunchEnabled(context: Context, enabled: Boolean) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_AUTO_LAUNCH_ENABLED, enabled).apply()
+        getDeviceProtectedPrefs(context).edit().putBoolean(KEY_AUTO_LAUNCH_ENABLED, enabled).apply()
+        if (isUserUnlocked(context)) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putBoolean(KEY_AUTO_LAUNCH_ENABLED, enabled).apply()
+        }
     }
 
     fun hasDismissedSettings(context: Context): Boolean {
+        if (!isUserUnlocked(context)) return false
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_DISMISSED_SETTINGS, false)
     }
 
     fun setDismissedSettings(context: Context, dismissed: Boolean) {
+        if (!isUserUnlocked(context)) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_DISMISSED_SETTINGS, dismissed).apply()
     }
 
     fun hasCredentials(context: Context): Boolean {
+        if (!isUserUnlocked(context)) return false
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val token = prefs.getString(KEY_ACCESS_TOKEN, "") ?: ""
         val code = prefs.getString(KEY_DEVICE_CODE, "") ?: ""
         return token.isNotEmpty() && code.isNotEmpty()
     }
 
-    fun startPersistentHeartbeat(context: Context) {
+    fun startPersistentHeartbeat(context: Context, fromBoot: Boolean = false) {
         val appContext = context.applicationContext
+        if (!isUserUnlocked(appContext)) return
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_HEARTBEAT_ENABLED, "true").apply()
 
-        startForegroundServiceSafe(appContext)
+        // Android 15 (API 35+) forbids starting FGS type dataSync from BOOT_COMPLETED.
+        if (!fromBoot || Build.VERSION.SDK_INT < 35) {
+            startForegroundServiceSafe(appContext)
+        }
         scheduleNextAlarm(appContext, INTERVAL_MS)
     }
 
     fun stopPersistentHeartbeat(context: Context) {
         val appContext = context.applicationContext
-        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_HEARTBEAT_ENABLED, "false").apply()
+        if (isUserUnlocked(appContext)) {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_HEARTBEAT_ENABLED, "false").apply()
+        }
 
         cancelAlarms(appContext)
         appContext.stopService(Intent(appContext, HeartbeatService::class.java))
@@ -201,6 +236,7 @@ object HeartbeatHelper {
 
     fun executeHeartbeatNow(context: Context) {
         val appContext = context.applicationContext
+        if (!isUserUnlocked(appContext)) return
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val token = prefs.getString(KEY_ACCESS_TOKEN, "") ?: ""
         val deviceCode = prefs.getString(KEY_DEVICE_CODE, "") ?: ""
@@ -278,6 +314,16 @@ object HeartbeatHelper {
     }
 
     fun readLastHeartbeatStats(context: Context): Map<String, String> {
+        if (!isUserUnlocked(context)) {
+            return mapOf(
+                "enabled" to "false",
+                "lastAt" to "",
+                "status" to "",
+                "httpCode" to "",
+                "body" to "",
+                "count" to "0"
+            )
+        }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return mapOf(
             "enabled" to (prefs.getString(KEY_HEARTBEAT_ENABLED, "false") ?: "false"),

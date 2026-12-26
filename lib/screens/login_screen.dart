@@ -4,6 +4,7 @@ import '../core/constants/api_constants.dart';
 import '../core/theme/app_theme.dart';
 import '../core/utils/responsive.dart';
 import '../state/app_controller.dart';
+import '../widgets/auto_launch_setup_dialog.dart';
 import '../widgets/dr_publish_logo.dart';
 import 'home_screen.dart';
 import 'player_screen.dart';
@@ -24,7 +25,18 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _obscurePassword = true;
   bool _submitting = false;
+  bool _settingsOpen = false;
   String? _errorMessage;
+
+  Future<void> _openSettings() async {
+    if (_settingsOpen || !mounted) return;
+    _settingsOpen = true;
+    try {
+      await AutoLaunchSetupDialog.showSettings(context, widget.controller);
+    } finally {
+      _settingsOpen = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -86,9 +98,12 @@ class _LoginScreenState extends State<LoginScreen> {
       canPop:
           !widget.controller.isDefaultLauncher || Navigator.of(context).canPop(),
       child: Scaffold(
-      body: Container(
-        color: AppColors.background,
-        child: SafeArea(
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onDoubleTap: _openSettings,
+        child: Container(
+          color: AppColors.background,
+          child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
               final isWide = constraints.maxWidth >= 860;
@@ -299,6 +314,7 @@ class _LoginScreenState extends State<LoginScreen> {
               );
             },
           ),
+        ),
         ),
       ),
     ),

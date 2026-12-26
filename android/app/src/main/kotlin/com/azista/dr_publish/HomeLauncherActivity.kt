@@ -15,8 +15,10 @@ class HomeLauncherActivity : Activity() {
     }
 
     private fun forwardToMain() {
-        BootReceiver.moveExistingTaskToFront(this)
-        startActivity(BootReceiver.buildMainIntent(this))
+        val moved = BootReceiver.moveExistingTaskToFront(this)
+        if (!moved) {
+            startActivity(BootReceiver.buildMainIntent(this))
+        }
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)

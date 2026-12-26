@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -22,14 +23,22 @@ class HeartbeatService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startAsForeground()
+        if (!startAsForeground()) {
+            stopSelf()
+            return
+        }
         startTicker()
         registerScreenUnlockReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startAsForeground()
-        HeartbeatHelper.scheduleNextAlarm(this)
+        if (!startAsForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (HeartbeatHelper.isUserUnlocked(this)) {
+            HeartbeatHelper.scheduleNextAlarm(this)
+        }
         if (executor == null || executor?.isShutdown == true) {
             startTicker()
         }
@@ -38,7 +47,7 @@ class HeartbeatService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (HeartbeatHelper.isEnabled(this)) {
+        if (HeartbeatHelper.isUserUnlocked(this) && HeartbeatHelper.isEnabled(this)) {
             HeartbeatHelper.scheduleServiceRestart(this, 1000L)
         }
     }
@@ -47,7 +56,7 @@ class HeartbeatService : Service() {
         unregisterScreenUnlockReceiver()
         executor?.shutdownNow()
         executor = null
-        if (HeartbeatHelper.isEnabled(this)) {
+        if (HeartbeatHelper.isUserUnlocked(this) && HeartbeatHelper.isEnabled(this)) {
             HeartbeatHelper.scheduleServiceRestart(this, 2000L)
         }
         super.onDestroy()
@@ -105,7 +114,7 @@ class HeartbeatService : Service() {
         }
     }
 
-    private fun startAsForeground() {
+    private fun startAsForeground(): Boolean {
         createNotificationChannel()
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -128,14 +137,21 @@ class HeartbeatService : Service() {
             .setOngoing(true)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: Exception) {
+            // Prevents ForegroundServiceStartNotAllowedException crash on Android 15+ boot.
+            Log.w(TAG, "Unable to promote HeartbeatService to foreground: ${e.message}")
+            false
         }
     }
 
@@ -157,6 +173,7 @@ class HeartbeatService : Service() {
     }
 
     companion object {
+        private const val TAG = "DrPublishHeartbeatSvc"
         private const val CHANNEL_ID = "dr_publish_heartbeat"
         private const val NOTIFICATION_ID = 1001
     }
