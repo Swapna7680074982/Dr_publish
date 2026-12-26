@@ -47,6 +47,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         configureShowWhenLocked()
         super.onCreate(savedInstanceState)
+        window.setBackgroundDrawableResource(R.color.launch_bg)
     }
 
     override fun onNewIntent(intent: Intent) {

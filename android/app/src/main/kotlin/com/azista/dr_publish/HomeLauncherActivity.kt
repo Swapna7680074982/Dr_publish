@@ -15,10 +15,10 @@ class HomeLauncherActivity : Activity() {
     }
 
     private fun forwardToMain() {
-        val moved = BootReceiver.moveExistingTaskToFront(this)
-        if (!moved) {
-            startActivity(BootReceiver.buildMainIntent(this))
-        }
+        // Use startActivity directly instead of appTask.moveToFront(), which Android 10 can
+        // silently suppress with "Move to front request stopped". MainActivity is singleTask,
+        // so this brings the existing task forward without creating duplicates.
+        startActivity(BootReceiver.buildMainIntent(this))
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, 0)

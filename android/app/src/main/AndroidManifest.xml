@@ -94,6 +94,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Avoid Impeller Vulkan->OpenGLES fallback stalls on PowerVR/Allwinner signage boards -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
     </application>
 
     <queries>
