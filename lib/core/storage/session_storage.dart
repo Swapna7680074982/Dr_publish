@@ -77,4 +77,6 @@ class StorageKeys {
   static const String lastSyncMessage = 'last_sync_message';
   static const String contentEndpoint = 'content_endpoint';
   static const String onboarded = 'onboarded';
+  static const String cachedHeartbeatJson = 'cached_heartbeat_json';
+  static const String cachedPlaylistSignature = 'cached_playlist_signature';
 }

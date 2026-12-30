@@ -145,8 +145,8 @@ private class NativeVideoPlatformView(
         val initialSource = cached?.absolutePath ?: url
         startPlayback(surfaceTexture, initialSource, isLocalFile = cached != null)
 
-        val alreadyCompressed = cached != null && cached.name.endsWith("_720p.mp4")
-        if (!alreadyCompressed) {
+        val alreadyReady = VideoCacheCompressor.isVideoReady(context, url)
+        if (!alreadyReady) {
             VideoCacheCompressor.prepareOptimizedVideo(context, url) { optimizedFile, wasCompressed ->
                 if (disposed || optimizedFile == null || !optimizedFile.exists()) return@prepareOptimizedVideo
                 val activeTexture = textureView.surfaceTexture ?: return@prepareOptimizedVideo

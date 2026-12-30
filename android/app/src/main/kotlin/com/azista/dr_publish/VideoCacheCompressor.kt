@@ -47,23 +47,52 @@ object VideoCacheCompressor {
     private const val TARGET_BITRATE = 2_500_000
     private const val TARGET_FRAME_RATE = 30
     private const val I_FRAME_INTERVAL = 2
-    private const val MAX_CACHE_BYTES = 500L * 1024L * 1024L
+    private const val MAX_CACHE_BYTES = 1024L * 1024L * 1024L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
+    private val imageExecutor = Executors.newSingleThreadExecutor()
     private val inFlightCallbacks = ConcurrentHashMap<String, MutableList<(File?, Boolean) -> Unit>>()
+    private val inFlightImages = ConcurrentHashMap<String, Boolean>()
 
     private fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }.take(24)
     }
 
+    /** Persistent directory (filesDir) so Android does not evict offline signage videos. */
     private fun cacheDir(context: Context): File =
-        File(context.applicationContext.cacheDir, "video_cache").apply { mkdirs() }
+        File(context.applicationContext.filesDir, "video_cache").apply { mkdirs() }
+
+    private fun legacyCacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, "video_cache")
+
+    private fun imageCacheDir(context: Context): File =
+        File(context.applicationContext.filesDir, "image_cache").apply { mkdirs() }
+
+    private fun imageExtension(url: String): String {
+        val clean = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            clean.endsWith(".png") -> ".png"
+            clean.endsWith(".webp") -> ".webp"
+            clean.endsWith(".gif") -> ".gif"
+            clean.endsWith(".jpeg") -> ".jpeg"
+            else -> ".jpg"
+        }
+    }
+
+    private fun findImageFile(dir: File, key: String): File? {
+        val exts = arrayOf(".jpg", ".jpeg", ".png", ".webp", ".gif")
+        for (ext in exts) {
+            val f = File(dir, "$key$ext")
+            if (f.exists() && f.length() > 0L) return f
+        }
+        return null
+    }
 
     /**
      * Returns an immediately usable local file if already cached (preferring the
-     * compressed 720p file over the raw original).
+     * compressed 720p file over the raw original). Also migrates legacy cacheDir files.
      */
     fun getCachedFile(context: Context, url: String): File? {
         if (url.isBlank()) return null
@@ -79,7 +108,163 @@ object VideoCacheCompressor {
             raw.setLastModified(System.currentTimeMillis())
             return raw
         }
+        // Check legacy cacheDir and promote into persistent filesDir if present.
+        val legacyDir = legacyCacheDir(context)
+        if (legacyDir.exists()) {
+            val legacyCompressed = File(legacyDir, "${key}_720p.mp4")
+            if (legacyCompressed.exists() && legacyCompressed.length() > 0L) {
+                if (legacyCompressed.renameTo(compressed) || runCatching {
+                        legacyCompressed.copyTo(compressed, overwrite = true)
+                        legacyCompressed.delete()
+                        true
+                    }.getOrDefault(false)
+                ) {
+                    return compressed
+                }
+            }
+            val legacyRaw = File(legacyDir, "${key}.mp4")
+            if (legacyRaw.exists() && legacyRaw.length() > 0L) {
+                if (legacyRaw.renameTo(raw) || runCatching {
+                        legacyRaw.copyTo(raw, overwrite = true)
+                        legacyRaw.delete()
+                        true
+                    }.getOrDefault(false)
+                ) {
+                    return raw
+                }
+            }
+        }
         return null
+    }
+
+    /**
+     * True if a local video file is already downloaded AND either compressed to 720p
+     * or verified as not needing compression.
+     */
+    fun isVideoReady(context: Context, url: String): Boolean {
+        if (url.isBlank()) return false
+        val key = sha256Hex(url)
+        val dir = cacheDir(context)
+        val compressed = File(dir, "${key}_720p.mp4")
+        if (compressed.exists() && compressed.length() > 0L) return true
+        val raw = File(dir, "${key}.mp4")
+        val readyMarker = File(dir, "${key}.ready")
+        return raw.exists() && raw.length() > 0L && readyMarker.exists()
+    }
+
+    /** Returns a map of url -> localPath for all already-cached videos and images. */
+    fun getCachedMediaPaths(
+        context: Context,
+        videoUrls: List<String>,
+        imageUrls: List<String>
+    ): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        for (url in videoUrls) {
+            if (url.isBlank()) continue
+            getCachedFile(context, url)?.let { result[url] = it.absolutePath }
+        }
+        val imgDir = imageCacheDir(context)
+        for (url in imageUrls) {
+            if (url.isBlank()) continue
+            val key = sha256Hex(url)
+            findImageFile(imgDir, key)?.let { result[url] = it.absolutePath }
+        }
+        return result
+    }
+
+    /**
+     * Replaces stale cached media not in [videoUrls]/[imageUrls] and starts background
+     * downloads for any missing videos/images. Calls [onUpdated] on the main thread when
+     * any new file becomes cached.
+     */
+    fun syncPlaylistMedia(
+        context: Context,
+        videoUrls: List<String>,
+        imageUrls: List<String>,
+        onUpdated: () -> Unit
+    ): Map<String, String> {
+        val appContext = context.applicationContext
+        val cleanVideos = videoUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanImages = imageUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+        val activeVideoKeys = cleanVideos.map { sha256Hex(it) }.toSet()
+        val activeImageKeys = cleanImages.map { sha256Hex(it) }.toSet()
+
+        // Remove stale videos no longer in the new playlist.
+        val vDir = cacheDir(appContext)
+        vDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val name = file.name
+            val key = name.substringBefore('_').substringBefore('.')
+            if (key !in activeVideoKeys && !inFlightCallbacks.containsKey(key)) {
+                file.delete()
+            }
+        }
+        // Clean legacy cacheDir too so stale videos don't linger.
+        val legacyDir = legacyCacheDir(appContext)
+        if (legacyDir.exists()) {
+            legacyDir.listFiles()?.forEach { file ->
+                if (!file.isFile) return@forEach
+                val key = file.name.substringBefore('_').substringBefore('.')
+                if (key !in activeVideoKeys) {
+                    file.delete()
+                }
+            }
+        }
+
+        // Remove stale images no longer in the new playlist.
+        val iDir = imageCacheDir(appContext)
+        iDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val key = file.name.substringBefore('.')
+            if (key !in activeImageKeys && !inFlightImages.containsKey(key)) {
+                file.delete()
+            }
+        }
+
+        // Pre-download & cache all videos missing or not yet verified.
+        for (url in cleanVideos) {
+            if (!isVideoReady(appContext, url)) {
+                prepareOptimizedVideo(appContext, url) { file, _ ->
+                    if (file != null && file.exists()) {
+                        onUpdated()
+                    }
+                }
+            }
+        }
+
+        // Pre-download & cache all images missing locally.
+        for (url in cleanImages) {
+            val key = sha256Hex(url)
+            if (findImageFile(iDir, key) == null && inFlightImages.putIfAbsent(key, true) == null) {
+                imageExecutor.execute {
+                    try {
+                        val target = File(iDir, "$key${imageExtension(url)}")
+                        downloadToFile(url, target)
+                        if (target.exists() && target.length() > 0L) {
+                            mainHandler.post { onUpdated() }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Image cache failed for $url: ${e.message}")
+                    } finally {
+                        inFlightImages.remove(key)
+                    }
+                }
+            }
+        }
+
+        return getCachedMediaPaths(appContext, cleanVideos, cleanImages)
+    }
+
+    /** Deletes all locally cached videos and images (called on logout). */
+    fun clearAllMedia(context: Context) {
+        val appContext = context.applicationContext
+        cacheDir(appContext).listFiles()?.forEach { if (it.isFile) it.delete() }
+        imageCacheDir(appContext).listFiles()?.forEach { if (it.isFile) it.delete() }
+        val legacyDir = legacyCacheDir(appContext)
+        if (legacyDir.exists()) {
+            legacyDir.listFiles()?.forEach { if (it.isFile) it.delete() }
+        }
     }
 
     /**
@@ -131,6 +316,7 @@ object VideoCacheCompressor {
                     if (!needsCompression) {
                         resultFile = rawFile
                         wasCompressed = false
+                        runCatching { File(dir, "${key}.ready").writeText("ok") }
                     } else {
                         Log.i(
                             TAG,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -68,9 +69,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _onControllerUpdated() {
     if (!mounted) return;
     final sync = widget.controller.heartbeatData?.playerSync;
-    final sig = sync == null
-        ? ''
-        : '${sync.screenStatus}|${sync.orientation}|${sync.content.map((c) => '${c.creativeId}:${c.url}:${c.duration}:${c.loopCount}:${c.loopLabel}').join(',')}';
+    final sig = AppController.buildSyncSignature(sync);
     if (sig != _lastSyncSignature) {
       _lastSyncSignature = sig;
       _applyOrientationIfSpecified();
@@ -94,6 +93,15 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _syncAndPlay() async {
+    // Start immediately from locally cached DB data if available (no wait when offline).
+    final initialSig =
+        AppController.buildSyncSignature(widget.controller.heartbeatData?.playerSync);
+    if (initialSig.isNotEmpty && initialSig != _lastSyncSignature) {
+      _lastSyncSignature = initialSig;
+      _applyOrientationIfSpecified();
+      _restartTickerIfNeeded();
+    }
+
     if (widget.controller.autoStartHeartbeat) {
       await widget.controller.ensureHeartbeatRunning(sendImmediately: false);
     }
@@ -111,8 +119,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
     if (!mounted) return;
     _activePlaybackLogId = res.data?.playback?.data?.playbackLogId;
-    _applyOrientationIfSpecified();
-    _restartTickerIfNeeded();
+
+    final updatedSig =
+        AppController.buildSyncSignature(widget.controller.heartbeatData?.playerSync);
+    if (updatedSig != _lastSyncSignature) {
+      _lastSyncSignature = updatedSig;
+      _applyOrientationIfSpecified();
+      _restartTickerIfNeeded();
+    }
   }
 
   Future<void> _reportPlaybackEvent(
@@ -331,6 +345,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                           item: item,
                           contentIndex: _currentIndex,
                           fitMode: _fitMode,
+                          localImagePath:
+                              widget.controller.cachedMediaPath(item.url),
                           loopSingle: item.playsInLoop ||
                               sync.content.length == 1 ||
                               item.loopCount > 1,
@@ -579,12 +595,14 @@ class _CreativeStage extends StatelessWidget {
     required this.fitMode,
     required this.loopSingle,
     required this.onRefresh,
+    this.localImagePath,
   });
 
   final HeartbeatCreativeItem item;
   final int contentIndex;
   final PlayerFitMode fitMode;
   final bool loopSingle;
+  final String? localImagePath;
   final Future<void> Function() onRefresh;
 
   @override
@@ -657,30 +675,53 @@ class _CreativeStage extends StatelessWidget {
     }
 
     if (item.isImage && item.url.isNotEmpty) {
+      final hasLocalFile = !kIsWeb &&
+          localImagePath != null &&
+          localImagePath!.isNotEmpty &&
+          File(localImagePath!).existsSync();
       return AnimatedSwitcher(
         duration: const Duration(milliseconds: 450),
         child: SizedBox.expand(
           key: ValueKey(
-            'img_${contentIndex}_${item.creativeId}_${item.url}_${fitMode.name}',
+            'img_${contentIndex}_${item.creativeId}_${item.url}_${fitMode.name}_$hasLocalFile',
           ),
-          child: Image.network(
-            item.url,
-            fit: fitMode.boxFit,
-            width: double.infinity,
-            height: double.infinity,
-            loadingBuilder: (context, child, progress) {
-              if (progress == null) return child;
-              return const Center(
-                child: CircularProgressIndicator(color: AppColors.primary),
-              );
-            },
-            errorBuilder: (_, _, _) => Center(
-              child: Text(
-                'Failed to load ${item.displayName}',
-                style: const TextStyle(color: AppColors.textSecondary),
-              ),
-            ),
-          ),
+          child: hasLocalFile
+              ? Image.file(
+                  File(localImagePath!),
+                  fit: fitMode.boxFit,
+                  width: double.infinity,
+                  height: double.infinity,
+                  errorBuilder: (_, _, _) => Image.network(
+                    item.url,
+                    fit: fitMode.boxFit,
+                    width: double.infinity,
+                    height: double.infinity,
+                    errorBuilder: (_, _, _) => Center(
+                      child: Text(
+                        'Failed to load ${item.displayName}',
+                        style: const TextStyle(color: AppColors.textSecondary),
+                      ),
+                    ),
+                  ),
+                )
+              : Image.network(
+                  item.url,
+                  fit: fitMode.boxFit,
+                  width: double.infinity,
+                  height: double.infinity,
+                  loadingBuilder: (context, child, progress) {
+                    if (progress == null) return child;
+                    return const Center(
+                      child: CircularProgressIndicator(color: AppColors.primary),
+                    );
+                  },
+                  errorBuilder: (_, _, _) => Center(
+                    child: Text(
+                      'Failed to load ${item.displayName}',
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                  ),
+                ),
         ),
       );
     }

@@ -31,10 +31,12 @@ class MainActivity : FlutterActivity() {
     private val storageChannel = "com.azista.dr_publish/storage"
     private val deviceChannel = "com.azista.dr_publish/device"
     private val heartbeatChannelName = "com.azista.dr_publish/heartbeat"
+    private val mediaCacheChannelName = "com.azista.dr_publish/media_cache"
     private val videoViewType = "com.azista.dr_publish/video_view"
     private val pdfViewType = "com.azista.dr_publish/pdf_view"
     private val documentViewType = "com.azista.dr_publish/document_view"
     private var heartbeatMethodChannel: MethodChannel? = null
+    private var mediaCacheMethodChannel: MethodChannel? = null
     private var hasPausedOnce = false
 
     override fun getRenderMode(): RenderMode = RenderMode.texture
@@ -177,6 +179,35 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        val mediaChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, mediaCacheChannelName)
+        mediaCacheMethodChannel = mediaChannel
+        mediaChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "syncMedia" -> {
+                    val videoUrls = call.argument<List<String>>("videoUrls") ?: emptyList()
+                    val imageUrls = call.argument<List<String>>("imageUrls") ?: emptyList()
+                    val cached = VideoCacheCompressor.syncPlaylistMedia(
+                        this,
+                        videoUrls,
+                        imageUrls
+                    ) {
+                        mediaCacheMethodChannel?.invokeMethod("onMediaCacheUpdated", null)
+                    }
+                    result.success(cached)
+                }
+                "getCachedPaths" -> {
+                    val videoUrls = call.argument<List<String>>("videoUrls") ?: emptyList()
+                    val imageUrls = call.argument<List<String>>("imageUrls") ?: emptyList()
+                    result.success(VideoCacheCompressor.getCachedMediaPaths(this, videoUrls, imageUrls))
+                }
+                "clearMedia" -> {
+                    VideoCacheCompressor.clearAllMedia(this)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, heartbeatChannelName)
         heartbeatMethodChannel = channel

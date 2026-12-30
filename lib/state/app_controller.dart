@@ -14,6 +14,7 @@ import '../models/playback_log_models.dart';
 import '../services/device_info_service.dart';
 import '../services/dr_publish_api_service.dart';
 import '../services/heartbeat_scheduler_service.dart';
+import '../services/media_cache_service.dart';
 
 class AppController extends ChangeNotifier {
   AppController({
@@ -21,20 +22,24 @@ class AppController extends ChangeNotifier {
     KeyValueStorage? storage,
     DeviceInfoService? deviceInfoService,
     HeartbeatSchedulerService? heartbeatScheduler,
+    MediaCacheService? mediaCacheService,
     this.autoStartHeartbeat = true,
   })  : _api = apiService ?? DrPublishApiService(),
         _storage = storage ?? SessionStorage(),
         _deviceInfoService = deviceInfoService ?? PlatformDeviceInfoService(),
         _heartbeatScheduler =
-            heartbeatScheduler ?? PlatformHeartbeatSchedulerService() {
+            heartbeatScheduler ?? PlatformHeartbeatSchedulerService(),
+        _mediaCache = mediaCacheService ?? PlatformMediaCacheService() {
     _api.onApiLog = _appendApiLog;
     _heartbeatScheduler.setOnPermissionsUpdated(refreshNativeHeartbeatStats);
+    _mediaCache.setOnCacheUpdated(_refreshCachedMediaPaths);
   }
 
   final DrPublishApiService _api;
   final KeyValueStorage _storage;
   final DeviceInfoService _deviceInfoService;
   final HeartbeatSchedulerService _heartbeatScheduler;
+  final MediaCacheService _mediaCache;
   final bool autoStartHeartbeat;
 
   Timer? _heartbeatTimer;
@@ -55,6 +60,9 @@ class AppController extends ChangeNotifier {
   String _lastRegisterMessage = '';
 
   HeartbeatResponseData? _heartbeatData;
+  String _cachedHeartbeatJson = '';
+  String _lastPlaylistSignature = '';
+  Map<String, String> _cachedMediaPaths = const {};
   String _lastHeartbeatMessage = '';
   DateTime? _lastHeartbeatAt;
   bool _isHeartbeatActive = false;
@@ -111,6 +119,8 @@ class AppController extends ChangeNotifier {
   }
 
   HeartbeatResponseData? get heartbeatData => _heartbeatData;
+  String get lastPlaylistSignature => _lastPlaylistSignature;
+  String? cachedMediaPath(String url) => _cachedMediaPaths[url.trim()];
   String get lastHeartbeatMessage => _lastHeartbeatMessage;
   DateTime? get lastHeartbeatAt => _lastHeartbeatAt;
   bool get isHeartbeatActive => _isHeartbeatActive;
@@ -165,6 +175,8 @@ class AppController extends ChangeNotifier {
     _deviceId = int.tryParse(data[StorageKeys.deviceId] ?? '');
     _pairingStatus = data[StorageKeys.pairingStatus] ?? '';
     _onboarded = data[StorageKeys.onboarded] == 'true';
+    _cachedHeartbeatJson = data[StorageKeys.cachedHeartbeatJson] ?? '';
+    _lastPlaylistSignature = data[StorageKeys.cachedPlaylistSignature] ?? '';
 
     if (_deviceCode.isEmpty &&
         _deviceInfo != null &&
@@ -174,7 +186,7 @@ class AppController extends ChangeNotifier {
     }
 
     await refreshNativeHeartbeatStats();
-    _restoreCachedHeartbeatData();
+    await _restoreCachedHeartbeatData();
     _initialized = true;
     notifyListeners();
 
@@ -183,19 +195,80 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void _restoreCachedHeartbeatData() {
+  static String buildSyncSignature(HeartbeatPlayerSync? sync) {
+    if (sync == null) return '';
+    return '${sync.screenStatus}|${sync.orientation}|${sync.mode}|'
+        '${sync.content.map((c) => '${c.creativeId}:${c.schedulerId}:${c.type}:${c.url}:${c.duration}:${c.loopCount}:${c.loopLabel}').join(',')}';
+  }
+
+  Future<void> _restoreCachedHeartbeatData() async {
     if (_heartbeatData != null) return;
-    final raw = _nativeHeartbeatStats['body'] ?? '';
-    if (raw.trim().isEmpty) return;
-    try {
-      final decoded = JsonParse.asMap(jsonDecode(raw));
-      if (decoded == null) return;
-      final hb = HeartbeatResponseData.tryFromDynamic(decoded['data']);
-      if (hb != null) {
-        _heartbeatData = hb;
-        _lastHeartbeatMessage = JsonParse.asString(decoded['message']);
-      }
-    } catch (_) {}
+    // Prefer dedicated offline playlist DB (never overwritten by failed heartbeats),
+    // falling back to native heartbeat body for older installs.
+    final candidates = [
+      _cachedHeartbeatJson,
+      _nativeHeartbeatStats['body'] ?? '',
+    ];
+    for (final raw in candidates) {
+      if (raw.trim().isEmpty) continue;
+      try {
+        final decoded = JsonParse.asMap(jsonDecode(raw));
+        if (decoded == null) continue;
+        final hb = HeartbeatResponseData.tryFromDynamic(decoded['data']);
+        if (hb != null && hb.playerSync != null) {
+          _heartbeatData = hb;
+          _lastHeartbeatMessage = JsonParse.asString(decoded['message']);
+          _lastPlaylistSignature = buildSyncSignature(hb.playerSync);
+          if (_cachedHeartbeatJson.isEmpty) {
+            _cachedHeartbeatJson = raw;
+            await _storage.setString(StorageKeys.cachedHeartbeatJson, raw);
+            await _storage.setString(
+              StorageKeys.cachedPlaylistSignature,
+              _lastPlaylistSignature,
+            );
+          }
+          await _syncMediaCacheForCurrentPlaylist();
+          return;
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _syncMediaCacheForCurrentPlaylist() async {
+    final items = _heartbeatData?.playerSync?.content ?? const [];
+    final videoUrls = <String>[
+      for (final item in items)
+        if (item.isVideo && item.url.isNotEmpty) item.url,
+    ];
+    final imageUrls = <String>[
+      for (final item in items)
+        if (item.isImage && item.url.isNotEmpty) item.url,
+    ];
+    _cachedMediaPaths = await _mediaCache.syncMedia(
+      videoUrls: videoUrls,
+      imageUrls: imageUrls,
+    );
+  }
+
+  Future<void> _refreshCachedMediaPaths() async {
+    final items = _heartbeatData?.playerSync?.content ?? const [];
+    if (items.isEmpty) return;
+    final videoUrls = <String>[
+      for (final item in items)
+        if (item.isVideo && item.url.isNotEmpty) item.url,
+    ];
+    final imageUrls = <String>[
+      for (final item in items)
+        if (item.isImage && item.url.isNotEmpty) item.url,
+    ];
+    final updated = await _mediaCache.getCachedPaths(
+      videoUrls: videoUrls,
+      imageUrls: imageUrls,
+    );
+    if (!mapEquals(updated, _cachedMediaPaths)) {
+      _cachedMediaPaths = updated;
+      notifyListeners();
+    }
   }
 
   Future<void> checkPairingAndSyncForLaunch() async {
@@ -331,19 +404,71 @@ class AppController extends ChangeNotifier {
 
     _lastHeartbeatMessage = response.message;
     if (response.isSuccess && response.data != null) {
-      _heartbeatData = response.data;
+      final incoming = response.data!;
+      final incomingSync = incoming.playerSync;
       _lastHeartbeatAt = DateTime.now();
 
-      final device = response.data!.device;
+      if (incomingSync != null) {
+        final newSig = buildSyncSignature(incomingSync);
+        final rawBody = response.rawBody ?? '';
+        final isChanged =
+            _heartbeatData?.playerSync == null || newSig != _lastPlaylistSignature;
+
+        if (isChanged) {
+          // New playlist data from API: replace local DB and sync/replace cached files.
+          _heartbeatData = incoming;
+          _lastPlaylistSignature = newSig;
+          if (rawBody.isNotEmpty) {
+            _cachedHeartbeatJson = rawBody;
+            await _storage.setString(
+              StorageKeys.cachedHeartbeatJson,
+              rawBody,
+            );
+          }
+          await _storage.setString(
+            StorageKeys.cachedPlaylistSignature,
+            newSig,
+          );
+          await _syncMediaCacheForCurrentPlaylist();
+        } else {
+          // Same playlist data: keep playing from local DB/files, ensure nothing is missing.
+          _heartbeatData = HeartbeatResponseData(
+            device: incoming.device ?? _heartbeatData?.device,
+            playerSync: _heartbeatData!.playerSync,
+            playback: incoming.playback,
+          );
+          if (_cachedHeartbeatJson.isEmpty && rawBody.isNotEmpty) {
+            _cachedHeartbeatJson = rawBody;
+            await _storage.setString(
+              StorageKeys.cachedHeartbeatJson,
+              rawBody,
+            );
+            await _storage.setString(
+              StorageKeys.cachedPlaylistSignature,
+              newSig,
+            );
+          }
+          await _syncMediaCacheForCurrentPlaylist();
+        }
+      } else {
+        // Response had no player_sync: preserve existing local playlist for offline playback.
+        _heartbeatData = HeartbeatResponseData(
+          device: incoming.device ?? _heartbeatData?.device,
+          playerSync: _heartbeatData?.playerSync,
+          playback: incoming.playback,
+        );
+      }
+
+      final device = incoming.device;
       if (device != null && device.pairedStatus.isNotEmpty) {
         _pairingStatus = device.pairedStatus;
         await _storage.setString(StorageKeys.pairingStatus, _pairingStatus);
-      } else if (device?.screenId != null || response.data!.playerSync != null) {
+      } else if (device?.screenId != null || incoming.playerSync != null) {
         _pairingStatus = 'paired';
         await _storage.setString(StorageKeys.pairingStatus, 'paired');
       }
 
-      final sync = response.data!.playerSync;
+      final sync = incoming.playerSync;
       if (sync != null) {
         if (sync.screenId != null) {
           await _storage.setString(StorageKeys.screenId, '${sync.screenId}');
@@ -360,8 +485,15 @@ class AppController extends ChangeNotifier {
       if (msg.contains('not found') || msg.contains('unpaired')) {
         _pairingStatus = '';
         _heartbeatData = null;
+        _cachedHeartbeatJson = '';
+        _lastPlaylistSignature = '';
+        _cachedMediaPaths = const {};
         await _storage.remove(StorageKeys.pairingStatus);
+        await _storage.remove(StorageKeys.cachedHeartbeatJson);
+        await _storage.remove(StorageKeys.cachedPlaylistSignature);
+        await _mediaCache.clearMedia();
       }
+      // On network / offline errors, keep local DB playlist and cached videos untouched.
     }
 
     await refreshNativeHeartbeatStats();
@@ -445,7 +577,11 @@ class AppController extends ChangeNotifier {
     if (response.isSuccess && response.data != null) {
       final data = response.data!;
       _deviceId = data.deviceId;
-      _pairingStatus = data.pairingStatus;
+      _pairingStatus = data.pairingStatus.isNotEmpty
+          ? data.pairingStatus
+          : ((data.screenId != null && data.screenId!.isNotEmpty)
+              ? 'paired'
+              : '');
       if (data.deviceCode.isNotEmpty) {
         _deviceCode = data.deviceCode;
         await _storage.setString(StorageKeys.deviceCode, _deviceCode);
@@ -705,6 +841,9 @@ class AppController extends ChangeNotifier {
     _pairingStatus = '';
     _lastRegisterMessage = '';
     _heartbeatData = null;
+    _cachedHeartbeatJson = '';
+    _lastPlaylistSignature = '';
+    _cachedMediaPaths = const {};
     _lastHeartbeatMessage = '';
     _lastHeartbeatAt = null;
     _nativeHeartbeatStats = const {};
@@ -730,6 +869,9 @@ class AppController extends ChangeNotifier {
     await _storage.remove(StorageKeys.screenId);
     await _storage.remove(StorageKeys.screenName);
     await _storage.remove(StorageKeys.screenStatus);
+    await _storage.remove(StorageKeys.cachedHeartbeatJson);
+    await _storage.remove(StorageKeys.cachedPlaylistSignature);
+    await _mediaCache.clearMedia();
     if (_deviceCode.isNotEmpty) {
       await _storage.setString(StorageKeys.deviceCode, _deviceCode);
     } else {
@@ -742,6 +884,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _heartbeatTimer?.cancel();
     _heartbeatScheduler.setOnPermissionsUpdated(null);
+    _mediaCache.setOnCacheUpdated(null);
     super.dispose();
   }
 
